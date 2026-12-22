@@ -18,6 +18,49 @@ Use this guide to run a payment from both banks' perspectives, explain what move
 
 At each stage, ask **what has actually happened to the money?** A saved instruction proves capture. A queue delivery proves a message traveled. A business response records a decision. Settlement moves value between banks. Customer posting changes the customer ledger. These events can occur at different times. A hold reduces spendable funds while a provisional check credit remains unavailable.
 
+### The shared payment lifecycle
+
+```mermaid
+flowchart LR
+    A[Instruction or deposit captured] --> B{Required decision}
+    B -->|Approval or review| C[Validated and released]
+    B -->|Declined or invalid| X[Rejected, no final posting]
+    C --> D[Message, file or image exchange]
+    D --> E{Receiver decision}
+    E -->|Accepted| F[Interbank settlement]
+    E -->|Rejected or returned| R[Return or release hold]
+    F --> G[Customer posting]
+```
+
+The steps are intentionally visible. In the wire and ACH paths, a durable outbox record lets the web workflow record work for publication. RabbitMQ transports events between services, while SQL Server retains payment and accounting state. A queue being empty does not prove settlement. A message delivery does not prove receiver acceptance. Follow the item record and ledger to the final result.
+
+| Rail | Transport artifact | Typical final evidence |
+|---|---|---|
+| Wire | ISO 20022 payment and status messages | Final rail decision, settlement record and customer journal |
+| ACH | NACHA file, operator receipt, distribution and return files | Settlement advice, trace-level posting or return, balanced journal |
+| Check | Front/back TIFF images and a teaching image cash letter | Item-level paying-bank decision and check ledger |
+
+```mermaid
+sequenceDiagram
+    actor Maker
+    actor Approver
+    participant Web as Banking.Web
+    participant DB as SQL Server
+    participant Bus as RabbitMQ
+    participant Worker as Rail service or simulator
+    Maker->>Web: Create instruction
+    Web->>DB: Save payment and approval state
+    Approver->>Web: Review and release
+    Web->>DB: Save decision and outbox event
+    Web->>Bus: Publish durable work
+    Bus->>Worker: Deliver event
+    Worker->>DB: Save validation, response or settlement
+    Worker->>Bus: Publish outcome event
+    Bus->>Web: Deliver outcome for bank workflow
+```
+
+The sequence is a teaching overview. Individual rails can have multiple worker steps and message exchanges. For a check, capture starts its own service path without the wire or ACH maker and approver sequence.
+
 ## Wires
 
 ### Choose the transfer
@@ -33,6 +76,27 @@ Customer transfers use `pacs.008`. A financial institution transfer moves the ba
 
 ### Run a $125.50 customer transfer
 
+The following diagram shows the customer wire path. A compliance review can be inserted after approval if screening requires it.
+
+```mermaid
+sequenceDiagram
+    actor Maker
+    actor Approver
+    participant Bank as Originating bank
+    participant Rail as Fedwire, FedNow or SWIFT simulator
+    participant Receiver as Receiving bank
+    Maker->>Bank: Enter pacs.008 and beneficiary
+    Bank-->>Maker: Save as PendingApproval
+    Approver->>Bank: Approve or reject
+    Bank->>Bank: Place source account hold
+    Bank->>Rail: Send payment through outbox
+    Rail->>Receiver: Deliver payment
+    Receiver-->>Rail: Return processing or final status
+    Rail-->>Bank: Deliver pacs.002 or rail result
+    Bank->>Bank: Post debit or release hold
+    Receiver->>Receiver: Post accepted beneficiary credit
+```
+
 1. In **Wires**, create a customer credit transfer. Select **Fedwire**, an account with sufficient available funds and a destination from the instructions. Enter the beneficiary details, a fresh payment reference, **$125.50** and **Standard**. Submit and open the details.
 2. Check for `PendingApproval`. As the independent approver, compare the amount, destination and reference. Approval releases the instruction for processing. To practice refusal, reject a separate draft with a reason and verify that it never settles.
 3. If the wire reaches `PendingComplianceReview`, read the screening reason. The compliance officer can clear it for reprocessing or reject it. Clearing allows processing to resume. It does not guarantee network acceptance.
@@ -41,6 +105,8 @@ Customer transfers use `pacs.008`. A financial institution transfer moves the ba
 6. Switch to the receiving bank. Locate the incoming transfer, verify the beneficiary credit and compare the journal with the sender's evidence. If settlement is visible but posting is missing, use **Network reconciliation** before initiating another payment.
 
 ### Read the messages in context
+
+Think of a payment status as a statement about a specific point in the flow. A network can say that a message is pending while the bank still holds funds. A final settlement status means the rail accepted the transfer for settlement, while the receiving bank's customer journal is separate evidence of posting.
 
 - **Fedwire** uses `PDNG` for pending, `ACSC` for completed settlement and `RJCT` for rejection. A pending response leaves the outcome open.
 - **FedNow** can show `ACCP` or `ACWP` during receiver processing. Check the final settlement result separately. Compare the participant's capabilities and availability when a transfer fails.
@@ -63,6 +129,22 @@ Use **Non-value message workflows** to send a request for payment as Maker. At t
 For funding exercises, open **Operations → Master account & Fedwire settlement**. Compare a wire's correlation ID with the UTC statement, projected closing gap and available daylight credit. Only Fedwire can draw on that line. Optional calendar enforcement uses the shared clock and Eastern-time cutoffs. Record the settings before comparing scenarios.
 
 ### Inspect wire evidence field by field
+
+```mermaid
+stateDiagram-v2
+    [*] --> PendingApproval
+    PendingApproval --> Rejected: Approver declines
+    PendingApproval --> PendingComplianceReview: Screening requires review
+    PendingApproval --> Created: Approver releases
+    PendingComplianceReview --> Rejected: Compliance rejects
+    PendingComplianceReview --> Created: Compliance clears
+    Created --> PendingAtFed: Payment sent, outcome pending
+    PendingAtFed --> Settled: Final acceptance and settlement
+    PendingAtFed --> Rejected: Final rejection
+    Settled --> Completed: Customer posting finished
+```
+
+The exact wire state names depend on the path and point in processing. Use the event list and ISO status reports together when an item has multiple transitions. In particular, do not infer that `Completed` is the only sign of rail settlement or that a temporary `PendingAtFed` state is a rejection.
 
 Open the wire details and use its event timeline as the payment's narrative. The IDs answer different questions: the customer reference is useful to a person, the correlation ID ties related records together, the UETR follows the ISO payment across delivery legs, and a delivery message ID identifies a particular message. Do not treat these as interchangeable when searching.
 
@@ -94,6 +176,22 @@ The originating bank (ODFI) collects instructions into batches and files. The op
 The Standard Entry Class (SEC) describes the transaction context. The transaction code gives account type and direction. Checking credits and debits use 22 and 27, savings use 32 and 37. Checking and savings prenotes use 23 and 33 and carry zero dollars. IAT international entries are outside the supported profile.
 
 ### Follow payroll from draft to posting
+
+```mermaid
+flowchart LR
+    M[Maker draft] --> A[Approver release]
+    A --> V[Entry validation]
+    V --> B[Batch and NACHA file]
+    B --> O[Operator acceptance]
+    O --> D[Distribution to RDFI]
+    D --> P[Customer posting]
+    P --> S[Settlement advice and journals]
+    V -->|invalid| E[Originating rejection]
+    O -->|file rejected| E
+    D -->|entry refused| R[Return file and reversal]
+```
+
+The order of advice and posting can vary by configured worker flow. Use recorded timestamps and trace IDs to establish the actual sequence for a specific item.
 
 1. As Maker, open **ACH entries → Create ACH entry**. Select the originating account and enter the company name and ID. Choose **Payroll**, **PPD**, **Checking credit** and **Standard**. Use a seeded receiver's name, ABA routing number and account. Enter **$125.50**, a description and an eligible banking date.
 2. Check the routing number, account and date if validation fails. The lab checks ABA prefix and checksum, a printable 1–17 character account number, cent precision and a banking day on or after the processing date. Passing a checksum alone cannot establish that the account exists.
@@ -147,11 +245,60 @@ For a posted entry eligible for a manual return, submit a return request and obt
 
 ### Reason about ACH file and settlement totals
 
+```mermaid
+flowchart TD
+    F[File header] --> H[Batch header]
+    H --> E1[Entry detail]
+    E1 --> A1[Optional addenda]
+    A1 --> E2[Next entry detail]
+    E2 --> A2[Optional addenda]
+    A2 --> C[Batch control]
+    C --> H2[Next batch, if present]
+    C --> FC[File control]
+    FC --> PAD[All nines padding, if needed]
+```
+
+Some formats permit entries without addenda, so an addenda record may not follow every entry. Read record sequencing together with the application Explorer's annotations instead of assuming every batch has an identical shape.
+
 Start with an entry count and direction. Sum credits separately from debits. Then compare the entry list with batch control totals and the file control total. Routing hashes and counts help detect a damaged or incomplete file, while the trace helps identify an individual entry. Padding records in a NACHA file are not entries.
 
 After file validation, follow the operator's settlement groups. A group's cash movement can combine multiple entries for one participant pair and direction. Reconcile the group amount once, then explain its components by trace. Do not add the grouped reserve receipt to every underlying item as if each were a separate cash transfer. Customer posting can follow settlement processing, and suspense or unsettled listings can explain an incomplete group.
 
+```mermaid
+flowchart LR
+    subgraph ODFI[Originating bank]
+      A[Approved entries] --> B[Outbound batch and file]
+      B --> C[Operator receipt]
+      C --> D[Settlement group]
+      D --> E[Originating customer or clearing postings]
+    end
+    B --> OP[Simulated ACH operator]
+    OP --> R[RDFI distribution]
+    R --> X[Receiving customer posting]
+    R -->|Reject eligible item| RT[Return file]
+    RT --> ODFI
+    D --> CASH[Reserve cash receipt or debit]
+```
+
+For a two-entry payroll example of $125.50 and $74.50, the file has two credit entries totaling $200.00. The settlement group may represent that participant pair and direction as one $200.00 cash movement. At the customer level, inspect two credits. At the bank settlement level, inspect the grouped movement. These are different views of the same underlying activity.
+
 ### Compare ACH timing modes
+
+```mermaid
+timeline
+    title Simplified scheduled ACH path
+    section Originating bank
+      Entry approved : Approved
+      Eligible effective date : Effective date
+    section Operator
+      Acknowledgment : File received
+      Distribution window : Entries sent to RDFI
+      Settlement window : Grouped cash movement
+    section Receiving bank
+      Post or return : Customer outcome
+```
+
+The timeline is conceptual and has no exact elapsed-time scale. The application exposes the applicable simulated windows on the ACH windows page. An item can be approved yet wait for its effective date or the next enabled processing window.
 
 The **ACH windows** page shows the simulated Eastern-time clock, current effective date eligibility and next teaching windows. Standard entries are scheduled for 8:30 a.m. ET on the applicable banking day in this profile. Same Day limits can vary with the effective date in the simulator. These are teaching controls, not an authoritative calendar or complete operator schedule.
 
@@ -162,6 +309,23 @@ In accelerated mode, workers advance eligible items on their normal processing t
 A check starts with a deposit at the **depository bank**. The **paying bank** holds the check writer's account. The lab presents the item through a simplified image cash letter (ICL). The MICR line identifies the paying side, while the account selected on the capture form identifies who receives the deposit.
 
 ### Generate and capture a $125.50 check
+
+```mermaid
+sequenceDiagram
+    actor Depositor
+    participant Web
+    participant Check as CheckService
+    participant Exchange as CheckImageExchangeSimulator
+    participant PayBank as Paying bank
+    Depositor->>Web: Upload front/back TIFF, amount and MICR
+    Web->>Check: Queue captured deposit
+    Check->>Check: Validate images and MICR
+    Check->>Exchange: Send teaching cash letter
+    Exchange->>PayBank: Resolve routing and account
+    PayBank-->>Exchange: Settle or return item
+    Exchange->>Web: Publish item result
+    Web->>Web: Accept credit or remove provisional credit
+```
 
 1. Select **Bankers Bank** and open **Checks → TIFF generator**. Use the following seeded example if those accounts are available. Otherwise use the depositing and paying accounts shown in **How to create → Checks**.
 
@@ -208,11 +372,40 @@ The readable cash letter is inspired by X9.37/X9.100-187. The lab does not perfo
 
 ### Compare the original images and cash-letter record
 
+```mermaid
+flowchart TD
+    CAP[Capture fields and MICR] --> V{Input validation}
+    IMG[Front TIFF and back TIFF] --> V
+    V -->|Malformed field or upload| FORM[Form error, no captured item]
+    V -->|Accepted capture| STORED[Image records and hashes]
+    STORED --> CHECK[CheckService revalidation]
+    CHECK -->|Bad MICR or image scenario| REJ[Rejected and provisional credit removed]
+    CHECK --> ICL[Teaching image cash letter]
+    ICL --> PB{Paying bank lookup and decision}
+    PB -->|Account and funds accepted| SET[Settled and customer journals]
+    PB -->|Missing, underfunded or duplicate| RET[Returned with reason and credit removed]
+```
+
 The capture form records the uploaded front and back as separate image records. Their hashes let you distinguish byte-identical images even when filenames differ. The MICR and business fields identify the item the simulator processes. The generated cash-letter payload makes those fields visible in an exchange-oriented record. Compare its check number, amount, routing and account with the capture form before interpreting the paying-bank decision.
 
 If a capture fails field validation, there may be no durable check item to inspect. If capture succeeds but image analysis fails, use the item timeline to locate the rejection. If presentment completes with a return, the cash letter may still be marked processed because the exchange handled the letter even though one item did not settle. Read the item's status and return reason separately from the cash-letter status.
 
 When comparing balances, keep the deposited amount in the provisional or pending-credit category until acceptance. On a return, the pending credit is removed. For a settled item, confirm the paying customer's debit, depositor's accepted credit and each bank's clearing entries. A check number alone is not enough to identify a duplicate. This lab's duplicate rule also considers paying routing number, paying account and amount.
+
+The four ledger lines in the example can be read as two balanced bank journals:
+
+```mermaid
+flowchart LR
+    subgraph Paying bank
+      P1[Debit writer deposit liability $125.50] --> P2[Credit outgoing clearing $125.50]
+    end
+    subgraph Depository bank
+      D1[Debit incoming clearing $125.50] --> D2[Credit depositor liability $125.50]
+    end
+    P2 -. simulated interbank settlement .-> D1
+```
+
+The dashed connection represents the modeled bank-to-bank value movement. Each bank's debit and credit total matches within its own journal. Do not combine the paying and depository journals into a single customer-level entry.
 
 ## Operations and troubleshooting
 
@@ -227,6 +420,25 @@ When comparing balances, keep the deposited amount in the provisional or pending
 | Totals seem inconsistent | Separate holds, provisional credits, posted balances and settlement cash. Compare like dates and bank scopes. Match ACH groups to their entries and identify any later returns. |
 
 **Advancing the shared clock affects every bank.** The next-date action can make future ACH work eligible. Allow workers to run between advances. The short file cutoff and certain delivery delays still use wall time. Advancing the date does not force completion.
+
+### Triage in a consistent order
+
+```mermaid
+flowchart TD
+    I[Find the item and bank scope] --> ID[Record its correlation, trace or check ID]
+    ID --> EV[Read the latest durable event]
+    EV --> DEC{Waiting for a decision?}
+    DEC -->|Yes| OWNER[Identify maker, approver, compliance or operations owner]
+    DEC -->|No| TRAN{Waiting for transport or worker?}
+    TRAN -->|Yes| Q[Check outbox, relevant queue and service]
+    TRAN -->|No| POST[Compare settlement and customer posting]
+    OWNER --> VERIFY[Recheck status after the decision]
+    Q --> VERIFY
+    POST --> BAL[Match journal and account balance]
+    VERIFY --> EV
+```
+
+When investigating a suspected duplicate, record the existing item identifiers and compare amounts, destination and business references before taking action. A missing response can leave the first attempt unresolved. A second instruction can create a second valid payment if the first later completes.
 
 For a busier exercise, use the [wire traffic studio](../README.md#live-wire-traffic-studio) or [ACH city studio](../README.md#ach-city-studio-and-expanded-lab-customers). Record a baseline before starting traffic. Use the Operations inbox for follow-up and the Payment desk reconciliation export for bank-scoped evidence. That export is generated from the simulator's own records.
 
