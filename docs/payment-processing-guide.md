@@ -62,6 +62,22 @@ Use **Non-value message workflows** to send a request for payment as Maker. At t
 
 For funding exercises, open **Operations → Master account & Fedwire settlement**. Compare a wire's correlation ID with the UTC statement, projected closing gap and available daylight credit. Only Fedwire can draw on that line. Optional calendar enforcement uses the shared clock and Eastern-time cutoffs. Record the settings before comparing scenarios.
 
+### Inspect wire evidence field by field
+
+Open the wire details and use its event timeline as the payment's narrative. The IDs answer different questions: the customer reference is useful to a person, the correlation ID ties related records together, the UETR follows the ISO payment across delivery legs, and a delivery message ID identifies a particular message. Do not treat these as interchangeable when searching.
+
+| Evidence | Question it answers |
+|---|---|
+| Source and beneficiary | Did the instruction target the intended accounts and institutions? |
+| Amount, currency and rail | Was the requested value and route what the maker intended? |
+| Approval and compliance decision | Who authorized the instruction and when? Was a review cleared or rejected? |
+| ISO document and profile errors | What did the bank construct, and did it satisfy the selected teaching profile? |
+| Network status and reason | Did the simulated receiver accept, continue processing or reject? |
+| Hold and journal | Was customer availability reserved, then posted or released? Did each bank's entries balance? |
+| Route steps and leg statuses | Which correspondent received each delivery and where did processing stop? |
+
+An outgoing customer wire commonly produces a customer debit and a settlement asset or clearing entry. The receiver records its incoming settlement and customer credit. Compare entries within the same bank and journal group before comparing across institutions. A `pacs.002` status does not by itself prove a customer posting. For delayed or dropped delivery, retain the original IDs and investigate the existing instruction before creating a replacement.
+
 ## ACH
 
 The originating bank (ODFI) collects instructions into batches and files. The operator processes the file and distributes entries to the receiving bank (RDFI). A **credit** pays the receiver. A **debit** collects from the receiver. The same ODFI can originate both, so identify the direction before predicting which customer balance will fall.
@@ -121,6 +137,26 @@ For a batch containing only two payroll credits of $125.50 and $74.50, expect **
 
 For a posted entry eligible for a manual return, submit a return request and obtain independent approval. For applicable disputes, record the simulated written statement of unauthorized debit (WSUD) and a fictional reference. Check **Returns**, exception files, suspense and unsettled items before closing the exercise. Deadlines, evidence and scheduling are simplified lab rules.
 
+### Trace an ACH return from origin to reversal
+
+1. Capture and approve an entry that reaches a receiving bank. Record the original trace, amount, receiver, effective date and originating batch.
+2. Trigger a return scenario such as insufficient funds or account closed. At the RDFI, identify the return code and reason. Confirm which original entry it references. A receiving-bank return is a later event associated with an earlier forward entry.
+3. Inspect **Returns** and the return file. Follow the return to the originating bank and find the matching original trace. Do not count the return file as a second forward payment.
+4. Compare settlement advice and ledger entries for the forward and return groups. If the original credit was paid, the reversal should offset it. If the original was a debit collection, inspect the impact on the originator and receiver separately. Each posted journal must balance, even though a later return changes the net outcome.
+5. For an NOC, inspect the corrected account or routing details and link them to the original. Record the change for a future draft. The NOC is informational and has no settlement amount.
+
+### Reason about ACH file and settlement totals
+
+Start with an entry count and direction. Sum credits separately from debits. Then compare the entry list with batch control totals and the file control total. Routing hashes and counts help detect a damaged or incomplete file, while the trace helps identify an individual entry. Padding records in a NACHA file are not entries.
+
+After file validation, follow the operator's settlement groups. A group's cash movement can combine multiple entries for one participant pair and direction. Reconcile the group amount once, then explain its components by trace. Do not add the grouped reserve receipt to every underlying item as if each were a separate cash transfer. Customer posting can follow settlement processing, and suspense or unsettled listings can explain an incomplete group.
+
+### Compare ACH timing modes
+
+The **ACH windows** page shows the simulated Eastern-time clock, current effective date eligibility and next teaching windows. Standard entries are scheduled for 8:30 a.m. ET on the applicable banking day in this profile. Same Day limits can vary with the effective date in the simulator. These are teaching controls, not an authoritative calendar or complete operator schedule.
+
+In accelerated mode, workers advance eligible items on their normal processing ticks. In scheduled mode, acknowledgment and subsequent windows gate progress. Enabling scheduled windows applies at acknowledgment and preserves the submitted effective date. To study a late entry, note the original effective date, current Eastern time, eligible banking day, cutoff decision and eventual file date. Advancing the shared date makes eligible work possible but does not guarantee a worker ran or the operator accepted it.
+
 ## Check image processing
 
 A check starts with a deposit at the **depository bank**. The **paying bank** holds the check writer's account. The lab presents the item through a simplified image cash letter (ICL). The MICR line identifies the paying side, while the account selected on the capture form identifies who receives the deposit.
@@ -169,6 +205,14 @@ Each bank balances independently. The four lines describe one $125.50 check. Com
 - Select **Duplicate presentment** or repeat a settled combination of paying routing number, account, check number and amount. Look for `DUP`. Verify the original remains settled and the later attempt adds no second customer debit. The duplicate comparison uses the business fields, so changing only the image file will not create a fresh check.
 
 The readable cash letter is inspired by X9.37/X9.100-187. The lab does not perform full TIFF quality certification, signature verification, fraud screening, legal substitute-check processing or production funds-availability calculations.
+
+### Compare the original images and cash-letter record
+
+The capture form records the uploaded front and back as separate image records. Their hashes let you distinguish byte-identical images even when filenames differ. The MICR and business fields identify the item the simulator processes. The generated cash-letter payload makes those fields visible in an exchange-oriented record. Compare its check number, amount, routing and account with the capture form before interpreting the paying-bank decision.
+
+If a capture fails field validation, there may be no durable check item to inspect. If capture succeeds but image analysis fails, use the item timeline to locate the rejection. If presentment completes with a return, the cash letter may still be marked processed because the exchange handled the letter even though one item did not settle. Read the item's status and return reason separately from the cash-letter status.
+
+When comparing balances, keep the deposited amount in the provisional or pending-credit category until acceptance. On a return, the pending credit is removed. For a settled item, confirm the paying customer's debit, depositor's accepted credit and each bank's clearing entries. A check number alone is not enough to identify a duplicate. This lab's duplicate rule also considers paying routing number, paying account and amount.
 
 ## Operations and troubleshooting
 

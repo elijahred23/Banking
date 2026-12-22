@@ -7,7 +7,14 @@ public sealed class OutboxPublisher(OutboxDispatcher dispatcher) : BackgroundSer
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        do { await dispatcher.PublishBatchAsync(stoppingToken); }
-        while (await timer.WaitForNextTickAsync(stoppingToken));
+        try
+        {
+            do { await dispatcher.PublishBatchAsync(stoppingToken); }
+            while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Host shutdown cancels in-flight database and broker operations.
+        }
     }
 }
