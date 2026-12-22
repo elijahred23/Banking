@@ -24,7 +24,18 @@ builder.Services.AddSession(options =>
     options.IdleTimeout = TimeSpan.FromHours(8);
 });
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
-    .AddCookie(options => { options.LoginPath = "/auth/login"; options.AccessDeniedPath = "/auth/access-denied"; options.Cookie.Name = "FedwireLab.Auth.v2"; });
+    .AddCookie(options =>
+    {
+        options.LoginPath = "/auth/login";
+        options.AccessDeniedPath = "/auth/access-denied";
+        options.Cookie.Name = "FedwireLab.Auth.v2";
+        options.Events.OnValidatePrincipal = context =>
+        {
+            if (context.Principal is { } user && BankSecurity.RefreshAllPermissions(user))
+                context.ShouldRenew = true;
+            return Task.CompletedTask;
+        };
+    });
 builder.Services.AddAuthorization();
 builder.Services.AddBankingInfrastructure(builder.Configuration);
 

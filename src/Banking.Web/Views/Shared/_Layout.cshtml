@@ -2,11 +2,8 @@
 @{
     var activeBankName = User.FindFirst("bank_name")?.Value;
     var activeBankId = User.Identity?.IsAuthenticated == true ? User.BankId() : Guid.Empty;
-    var hasAllPermissions = User.IsInRole(BankSecurity.PaymentCreator)
-        && User.IsInRole(BankSecurity.PaymentApprover)
-        && User.IsInRole(BankSecurity.ComplianceOfficer)
-        && User.IsInRole(BankSecurity.Operations);
-    var activeRoleKey = User.IsInRole(BankSecurity.NetworkOperator) ? "network" : hasAllPermissions ? "all"
+    var activeRoleKey = User.HasAllPermissions() ? "all"
+        : User.IsInRole(BankSecurity.NetworkOperator) ? "network"
         : User.IsInRole(BankSecurity.PaymentCreator) ? "maker"
         : User.IsInRole(BankSecurity.PaymentApprover) ? "approver"
         : User.IsInRole(BankSecurity.ComplianceOfficer) ? "compliance"

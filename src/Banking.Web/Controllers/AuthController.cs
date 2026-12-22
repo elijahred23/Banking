@@ -25,7 +25,7 @@ public sealed class AuthController(IConfiguration configuration,
     {
         var expectedPassword = configuration["LabUser:Password"] ?? "fedwire-lab";
         var roleKey = model.Role?.Trim().ToLowerInvariant() ?? "";
-        var roles = ResolveRoles(roleKey);
+        var roles = BankSecurity.ResolveRoles(roleKey);
         await using var db = await dbFactory.CreateDbContextAsync(token);
         var bank = await db.Banks.AsNoTracking().SingleOrDefaultAsync(x => x.Id == model.BankId, token);
         if (roles is null || bank is null
@@ -44,7 +44,7 @@ public sealed class AuthController(IConfiguration configuration,
         CancellationToken token = default)
     {
         var roleKey = role?.Trim().ToLowerInvariant() ?? "";
-        var roles = ResolveRoles(roleKey);
+        var roles = BankSecurity.ResolveRoles(roleKey);
         await using var db = await dbFactory.CreateDbContextAsync(token);
         var bank = await db.Banks.AsNoTracking().SingleOrDefaultAsync(x => x.Id == bankId, token);
         if (roles is null || bank is null)
@@ -85,18 +85,6 @@ public sealed class AuthController(IConfiguration configuration,
             $"{x.Name} · {x.RoutingNumber}", x.Id.ToString())).ToList();
         return model;
     }
-
-    private static string[]? ResolveRoles(string roleKey) => roleKey switch
-    {
-        "all" => [BankSecurity.PaymentCreator, BankSecurity.PaymentApprover,
-            BankSecurity.ComplianceOfficer, BankSecurity.Operations],
-        "maker" => [BankSecurity.PaymentCreator],
-        "approver" => [BankSecurity.PaymentApprover],
-        "compliance" => [BankSecurity.ComplianceOfficer],
-        "operations" => [BankSecurity.Operations],
-        "network" => [BankSecurity.NetworkOperator],
-        _ => null
-    };
 
     private static string RoleLabel(string roleKey) => roleKey switch
     {
