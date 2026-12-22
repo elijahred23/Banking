@@ -11,13 +11,11 @@ public sealed class NachaFileWriter
         foreach (var batch in file.Batches.OrderBy(x => x.BatchNumber))
         {
             lines.Add(WriteBatchHeader(batch, file));
-            var entrySequence = 0;
             foreach (var entry in batch.Entries.OrderBy(x => x.CreatedDate))
             {
-                entrySequence++;
                 lines.Add(WriteEntryDetail(entry));
                 if (!string.IsNullOrWhiteSpace(entry.Addenda05))
-                    lines.Add(WriteAddenda05(entry.Addenda05, entrySequence, entry.TraceNumber));
+                    lines.Add(WriteAddenda05(entry.Addenda05, 1, entry.TraceNumber));
             }
             lines.Add(WriteBatchControl(batch, file));
         }

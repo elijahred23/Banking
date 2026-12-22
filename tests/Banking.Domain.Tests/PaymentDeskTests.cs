@@ -22,12 +22,15 @@ public sealed class PaymentDeskTests
         var own = Entry(mine.Id, other.Id, AchEntryStatus.Batched);
         var hidden = Entry(other.Id, mine.Id, AchEntryStatus.PendingApproval);
         var visible = Entry(other.Id, mine.Id, AchEntryStatus.SentToOperator);
+        var accepted = Entry(other.Id, mine.Id, AchEntryStatus.SentToOperator);
         var unrelated = Entry(other.Id, Guid.NewGuid(), AchEntryStatus.Batched);
         await using (var db = factory.CreateDbContext())
         {
             db.Banks.AddRange(mine, other);
             db.SimulationStates.Add(new() { Name = "default", CurrentUtc = new(2026, 10, 28, 0, 0, 0, TimeSpan.Zero) });
-            db.AchEntries.AddRange(own, hidden, visible, unrelated);
+            db.AchEntries.AddRange(own, hidden, accepted, visible, unrelated);
+            db.AchFlows.Add(new() { EntryId = visible.Id, Stage = "Distributed", Distributed = DateTimeOffset.UtcNow });
+            db.AchFlows.Add(new() { EntryId = accepted.Id, Stage = "Accepted" });
             await db.SaveChangesAsync();
         }
         var controller = new PaymentDeskController(factory, new(factory), new(factory), new(factory))
@@ -40,7 +43,7 @@ public sealed class PaymentDeskTests
         Assert.Equal(2, model.Items.Count);
         Assert.Contains(model.Items, x => x.Id == own.Id);
         Assert.Contains(model.Items, x => x.Id == visible.Id);
-        Assert.DoesNotContain(model.Items, x => x.Id == hidden.Id || x.Id == unrelated.Id);
+        Assert.DoesNotContain(model.Items, x => x.Id == hidden.Id || x.Id == accepted.Id || x.Id == unrelated.Id);
         Assert.Equal(own.Amount, model.AchCreditExposure);
         var export = Assert.IsType<FileContentResult>(await controller.Evidence(default));
         var json = System.Text.Encoding.UTF8.GetString(export.FileContents);

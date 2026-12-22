@@ -41,10 +41,13 @@ public sealed class NachaFileParser
             if (!AbaRoutingNumberValidator.IsValid(routing)) errors.Add($"Entry routing number {routing} is invalid.");
             if (!decimal.TryParse(entry.Substring(29, 10), NumberStyles.None, CultureInfo.InvariantCulture, out _))
                 errors.Add("Entry contains a nonnumeric amount.");
-            if (entry.Substring(1, 2) is not ("22" or "27" or "32" or "37"))
+            if (entry.Substring(1, 2) is not ("22" or "27" or "32" or "37" or "23" or "33"))
                 errors.Add($"Transaction code {entry.Substring(1, 2)} is outside the supported ACH subset.");
+            if ((entry.Substring(1,2) is "23" or "33") != (entry.Substring(29,10) == "0000000000"))
+                errors.Add("Only prenotes can carry zero value.");
             if (!traces.Add(entry.Substring(79, 15))) errors.Add("Entry trace numbers must be unique within a file.");
         }
+        if (lines.All(x => x.Length == 94)) ValidateStructure(lines, errors);
         ValidateAddenda(lines, errors);
         decimal debit = 0, credit = 0;
         foreach (var entry in entryLines)
@@ -98,6 +101,48 @@ public sealed class NachaFileParser
             if (lines[i].Substring(1, 3) != expectedServiceClass || control.Substring(1, 3) != expectedServiceClass)
                 errors.Add($"Batch service class must be {expectedServiceClass} for its entry directions.");
         }
+    }
+
+    private static void ValidateStructure(string[] lines, List<string> errors)
+    {
+        if (!char.IsAsciiLetterOrDigit(lines[0][33]) || lines[0].Substring(34,6) != "094101")
+            errors.Add("Invalid file modifier, record size, blocking factor or format.");
+        var sequence = 0;
+        var details = 0;
+        string? header = null;
+        var done = false;
+        for (var i = 1; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            if (done) continue;
+            switch (line[0])
+            {
+                case '5' when header == null:
+                    header = line;
+                    details = 0;
+                    if (line[87..] != (++sequence).ToString("D7")) errors.Add("Batch number out of sequence.");
+                    break;
+                case '6' when header != null:
+                    details++;
+                    if (line[78] is not ('0' or '1') || !line[79..].All(char.IsAsciiDigit))
+                        errors.Add("Invalid trace or addenda indicator.");
+                    break;
+                case '7' when header != null && lines[i-1][0] == '6':
+                    if (line.Substring(1,2) != "05" || line.Substring(83,4) != "0001")
+                        errors.Add("Expected a single type 05 addenda with sequence 0001.");
+                    break;
+                case '8' when header != null && details > 0:
+                    if (line[79..] != header[79..] || line.Substring(44,10) != header.Substring(40,10))
+                        errors.Add("Batch control identity differs from the header.");
+                    header = null;
+                    break;
+                case '9' when header == null && sequence > 0:
+                    done = true;
+                    break;
+                default: errors.Add($"Unexpected record order at line {i+1}."); return;
+            }
+        }
+        if (!done) errors.Add("No complete batch and file control.");
     }
 
     private static void ValidateAddenda(string[] lines, List<string> errors)

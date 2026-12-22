@@ -4,8 +4,11 @@ public sealed record AchValidationError(string Field, string Message);
 
 public static class AchRules
 {
+    public static bool Prenote(AchTransactionCode code) =>
+        code is AchTransactionCode.CheckingPrenote or AchTransactionCode.SavingsPrenote;
+
     public static bool IsCredit(AchTransactionCode code) =>
-        code is AchTransactionCode.CheckingCredit or AchTransactionCode.SavingsCredit;
+        Prenote(code) || code is AchTransactionCode.CheckingCredit or AchTransactionCode.SavingsCredit;
 
     public static bool IsDebit(AchTransactionCode code) => !IsCredit(code);
 
@@ -18,7 +21,9 @@ public static class AchRules
     public static IReadOnlyList<AchValidationError> Validate(AchEntry entry, DateOnly processingDate)
     {
         var errors = new List<AchValidationError>();
-        if (entry.Amount <= 0 || decimal.Round(entry.Amount, 2) != entry.Amount)
+        if (!Enum.IsDefined(entry.TransactionCode) || !Enum.IsDefined(entry.SecCode) || !Enum.IsDefined(entry.Purpose))
+            errors.Add(new(nameof(entry.TransactionCode), "Unsupported transaction code, SEC class or purpose."));
+        if (Prenote(entry.TransactionCode) ? entry.Amount != 0 : entry.Amount <= 0 || entry.Amount > 99999999.99m || decimal.Round(entry.Amount, 2) != entry.Amount)
             errors.Add(new(nameof(entry.Amount), "ACH amounts must be positive and have no more than two decimal places."));
         if (entry.EffectiveEntryDate < processingDate)
             errors.Add(new(nameof(entry.EffectiveEntryDate), "The effective entry date cannot be in the past."));

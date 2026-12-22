@@ -13,7 +13,7 @@ public sealed class UnifiedJournalService(IDbContextFactory<BankingDbContext> db
             .Select(x => new UnifiedJournalLine(x.JournalId, x.WireTransfer.Rail, x.WireTransferId,
                 x.AccountCode, x.AccountName, x.Debit, x.Credit, x.CreatedDate)).ToListAsync(token);
         var ach = await db.AchLedgerEntries.AsNoTracking()
-            .Where(x => x.Entry.OriginatingBankId == bankId || x.Entry.ReceivingBankId == bankId)
+            .Where(x => x.BankId == bankId || x.BankId == null && (x.Entry.OriginatingBankId == bankId || x.Entry.ReceivingBankId == bankId))
             .Select(x => new UnifiedJournalLine(x.JournalId, PaymentRail.Ach, x.AchEntryId,
                 x.AccountCode, x.AccountName, x.Debit, x.Credit, x.CreatedDate)).ToListAsync(token);
         var checks = await db.CheckLedgerEntries.AsNoTracking()

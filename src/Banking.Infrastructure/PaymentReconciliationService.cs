@@ -38,7 +38,7 @@ public sealed class PaymentReconciliationService(IDbContextFactory<BankingDbCont
             .Where(x => x.WireTransfer.BankId == bankId)
             .Select(x => new { x.JournalId, x.Debit, x.Credit }).ToListAsync(token);
         var achLines = await db.AchLedgerEntries.AsNoTracking()
-            .Where(x => x.Entry.OriginatingBankId == bankId || x.Entry.ReceivingBankId == bankId)
+            .Where(x => x.BankId == bankId || x.BankId == null && (x.Entry.OriginatingBankId == bankId || x.Entry.ReceivingBankId == bankId))
             .Select(x => new { x.JournalId, x.Debit, x.Credit }).ToListAsync(token);
         var checkLines = await db.CheckLedgerEntries.AsNoTracking()
             .Where(x => x.CheckDeposit.DepositoryBankId == bankId || x.CheckDeposit.PayingBankId == bankId)
@@ -70,7 +70,11 @@ public sealed class PaymentReconciliationService(IDbContextFactory<BankingDbCont
                     || x.Status == AchEntryStatus.SentToOperator))
             .GroupBy(x => x.OriginatingAccountId)
             .Select(x => new { AccountId = x.Key, Amount = x.Sum(y => y.Amount) }).ToListAsync(token);
-        var expectedHolds = wireHolds.Concat(achHolds).GroupBy(x => x.AccountId)
+        var fees = await (from f in db.AchFlows join e in db.AchEntries on f.EntryId equals e.Id
+            where e.OriginatingBankId == bankId && f.Fee > 0 &&
+                (e.Status == AchEntryStatus.Batched || e.Status == AchEntryStatus.SentToOperator)
+            select new { AccountId = e.OriginatingAccountId, Amount = f.Fee }).ToListAsync(token);
+        var expectedHolds = wireHolds.Concat(achHolds).Concat(fees).GroupBy(x => x.AccountId)
             .ToDictionary(x => x.Key, x => x.Sum(y => y.Amount));
         var holdMismatches = accounts.Count(x => x.HeldBalance
             != expectedHolds.GetValueOrDefault(x.Id));
@@ -82,7 +86,7 @@ public sealed class PaymentReconciliationService(IDbContextFactory<BankingDbCont
         var achMissing = await db.AchEntries.AsNoTracking().Where(x =>
                 (x.OriginatingBankId == bankId || x.ReceivingBankId == bankId)
                 && (x.Status == AchEntryStatus.Settled || x.Status == AchEntryStatus.Posted)
-                && !db.AchLedgerEntries.Any(y => y.AchEntryId == x.Id))
+                && x.Amount > 0 && !db.AchLedgerEntries.Any(y => y.AchEntryId == x.Id && (y.BankId == bankId || y.BankId == null)))
             .Select(x => new { x.Id, x.TraceNumber }).ToListAsync(token);
         var wireMissing = await db.WireTransfers.AsNoTracking().Where(x => x.BankId == bankId
                 && (x.Status == WireStatus.Settled || x.Status == WireStatus.Completed)

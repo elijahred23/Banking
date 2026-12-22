@@ -71,7 +71,7 @@ public sealed record AchDetailsViewModel(Bank Bank, AchEntry Entry, AchBatch? Ba
     IReadOnlyList<AchReturn> Returns, IReadOnlyList<AchNotificationOfChange> Notifications,
     IReadOnlyList<AchLedgerEntry> Journal, IReadOnlyList<AchLifecycleStepViewModel> Lifecycle,
     IReadOnlyList<AchBalanceViewModel> Balances, AchExposureViewModel Exposure,
-    AchLearningDecision Decision);
+    AchLearningDecision Decision, AchFlow? Flow = null, IReadOnlyList<AchActivity>? Activity = null);
 
 public sealed class AchNachaSandboxViewModel
 {

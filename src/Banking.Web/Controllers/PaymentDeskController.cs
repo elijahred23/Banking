@@ -66,7 +66,7 @@ public sealed class PaymentDeskController(IDbContextFactory<BankingDbContext> fa
         var wires = await db.WireTransfers.AsNoTracking().Where(x => x.BankId == bankId)
             .OrderByDescending(x => x.CreatedDate).Take(100).ToListAsync(token);
         var ach = await db.AchEntries.AsNoTracking().Where(x => x.OriginatingBankId == bankId
-            || x.ReceivingBankId == bankId && (x.Status == AchEntryStatus.SentToOperator
+            || x.ReceivingBankId == bankId && (x.Status == AchEntryStatus.SentToOperator && db.AchFlows.Any(f => f.EntryId == x.Id && f.Distributed != null)
                 || x.Status == AchEntryStatus.Settled || x.Status == AchEntryStatus.Posted
                 || x.Status == AchEntryStatus.Returned || x.Status == AchEntryStatus.NocReceived))
             .OrderByDescending(x => x.CreatedDate).Take(100).ToListAsync(token);
@@ -95,7 +95,7 @@ public sealed class PaymentDeskController(IDbContextFactory<BankingDbContext> fa
                 && (x.TransactionCode == AchTransactionCode.CheckingCredit || x.TransactionCode == AchTransactionCode.SavingsCredit)
                 && (x.Status == AchEntryStatus.Validated || x.Status == AchEntryStatus.Batched || x.Status == AchEntryStatus.SentToOperator))
             .SumAsync(x => (decimal?)x.Amount, token) ?? 0;
-        return new PaymentDeskViewModel(bank, clock, LabClockPolicy.Next(clock.CurrentUtc, futureDates),
+        return new PaymentDeskViewModel(bank, clock, await SimulationStateService.NextAchEvent(db,bankId,clock.CurrentUtc,futureDates,token),
             items, await reconciliation.ReconcileAsync(bankId, token), control, wireDemand, exposure);
     }
 

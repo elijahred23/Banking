@@ -1,0 +1,93 @@
+@model AchDeskModel
+@{
+    ViewData["Title"] = "ACH control center";
+    var ops = User.IsInRole(BankSecurity.Operations);
+    var maker = User.IsInRole(BankSecurity.PaymentCreator);
+    var pending = Model.Rows.Where(x => x.Flow.Stage is "Risk review" or "Positive pay" or "Return review" or "Dishonored" or "Contested" || x.Flow.Reason.Contains("Suspense")).ToList();
+    var incoming = Model.Advice.Where(x => x.Net > 0).Sum(x => x.Net);
+    var outgoing = Model.Advice.Where(x => x.Net < 0).Sum(x => -x.Net);
+    var et = AchSchedule.Local(Model.Clock);
+    var next = AchSchedule.Select(Model.Clock,AchSchedule.Day(Model.Clock),1,true);
+}
+<div class="eyebrow">@Model.Bank.Name · SIMULATION</div>
+<h1>ACH control center</h1>
+<p><a asp-controller="Ach" asp-action="Index">Entries</a> · <a asp-controller="Ach" asp-action="Files">Files</a> ·
+<a asp-controller="Ach" asp-action="Windows">Processing clock</a> · @if (ops) { <a href="#advice">Settlement advice</a> <span>·</span> }
+<a href="#queue">Work queue (@pending.Count)</a>
+@if (ops) { <span> · <a href="#controls">Companies &amp; controls</a> · <a asp-controller="Reserve" asp-action="Index">Master account</a></span> }
+@if (maker) { <span> · <a href="#originate">Imports &amp; templates</a></span> }
+</p>
+<section class="surface p-4 mb-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center">
+    <h2 class="h4">@Model.Day.ToString("dddd, MMMM d") · settlement report</h2>
+    <form method="get"><label>Eastern date <input type="date" name="date" value="@Model.Day.ToString("yyyy-MM-dd")"></label>
+    <button class="btn btn-outline-primary">Run report</button></form>
+    </div>
+    @if (ops)
+    {
+    <dl class="row mt-3">
+    @foreach (var (label,value) in new[] { ("Originated / received",$"{Model.Originated} / {Model.Received}"),
+        ("Reserve credits",incoming.ToString("C")),("Reserve debits",outgoing.ToString("C")),("Net change",(incoming-outgoing).ToString("C")),
+        ("Files sent (host time)",Model.Sent.ToString()),("Awaiting ACK now",Model.Acknowledging.ToString()),
+        ("Returns / NOCs",$"{Model.Returns} / {Model.Changes}"),("Return rate",Model.Forward == 0 ? "—" : ((decimal)Model.Returns / Model.Forward).ToString("P1")),
+        ("Projected ACH change",Model.Pending.ToString("C")),("Projected cash",(Model.Bank.MasterAccountBalance+Model.Pending).ToString("C")),
+        ("Suspense balance", Model.Suspense.ToString("C")),("Exceptions now", pending.Count.ToString()) })
+    { <div class="col-6 col-lg-3"><dt class="text-secondary">@label</dt><dd class="fs-5">@value</dd></div> }
+    </dl>
+    <p>Current credit exposure <strong>@Model.Exposure.ToString("C") / @Model.Bank.AchExposureLimit.ToString("C")</strong>
+    @if (Model.Bank.AchExposureLimit > 0) { <progress aria-label="ACH credit exposure" max="@Model.Bank.AchExposureLimit" value="@Model.Exposure"></progress> }</p>
+    }
+    <p>Clock @et.ToString("yyyy-MM-dd HH:mm") ET · @(Model.Settings.Timed ? "Scheduled" : "Accelerated") · Next eligible $1 settlement @AchSchedule.Local(next.Settlement).ToString("MMM d HH:mm") ET</p>
+    <p class="form-text">Counts and return rates use entries settled on the selected day. Projections include accepted unsettled instructions. Accelerated mode advances on worker ticks. Scheduled mode waits for the shared clock.</p>
+    @if (ops)
+    {
+        <form asp-action="Settings" method="post" class="d-flex flex-wrap gap-3 align-items-center">
+            <label><input name="timed" type="checkbox" value="true" checked="@Model.Settings.Timed"> Enforce scheduled windows</label>
+            <label><input name="managed" type="checkbox" value="true" checked="@Model.Settings.Managed"> Require company enrollment</label>
+            <button class="btn btn-outline-primary">Save policy</button>
+            <a asp-controller="PaymentDesk" asp-action="Index">Advance to next event</a>
+        </form>
+    }
+</section>
+@if (ops)
+{
+<section id="advice" class="surface p-4 mb-4">
+    <h2 class="h4">Settlement advice &amp; reconciliation</h2>
+    <p>Each group compares participant totals with a master account receipt and this bank's settlement journals. Forward and return amounts stay separate.</p>
+    @if (Model.Advice.Count == 0) { <p>No settlement groups on this date.</p> }
+    @foreach (var a in Model.Advice)
+    {
+        <details class="border-top py-2">
+            <summary>@AchSchedule.Local(a.At).ToString("HH:mm") ET · @(a.IsReturn ? "Return" : "Forward") · @a.Items.Count entries · @a.Net.ToString("C") · @(a.Matched ? "Matched" : "Review")</summary>
+            <p><code>@a.Id</code> · Reserve @(a.Reserve?.ToString("C") ?? "No receipt") · GL @a.Booked.ToString("C")</p>
+            @foreach (var row in a.Items)
+            {
+                <div><a asp-controller="Ach" asp-action="Details" asp-route-id="@row.Id">@row.Trace · @row.Company · @row.Name</a> @row.Amount.ToString("C")
+                @if (row.Origin) { <a asp-controller="Ach" asp-action="Explorer" asp-route-id="@row.File">File</a> }</div>
+            }
+        </details>
+    }
+    <p class="form-text mt-3">End of day · @Model.Rows.Count(x => x.Flow.Stage == "Awaiting RDFI") waiting for posting · @Model.Advice.Count(x => !x.Matched) group breaks. Investigate unresolved items before advancing the date.</p>
+</section>
+}
+<section id="queue" class="surface p-4 mb-4">
+    <h2 class="h4">Work queue &amp; distribution</h2>
+    <p>Open an entry to review evidence, decide a hold or start a return. Active work appears first, followed by the selected day's activity.</p>
+    <div class="table-responsive"><table class="table">
+    <thead><tr><th>Trace / entry</th><th>Participant</th><th>Amount</th><th>Stage</th><th>Scheduled ET</th><th>Evidence</th></tr></thead>
+    <tbody>
+    @foreach (var x in pending.Concat(Model.Rows.Except(pending)))
+    {
+        var due = x.Flow.ReturnDue ?? x.Flow.SettlementDue;
+        <tr><td><a asp-controller="Ach" asp-action="Details" asp-route-id="@x.Id">@(x.Trace ?? x.Id.ToString()[..8])</a></td>
+        <td>@(x.Origin ? "ODFI" : "RDFI") · @x.Company<br>@x.Name</td><td>@x.Amount.ToString("C")</td>
+        <td>@x.Flow.Stage</td><td>@x.Flow.Window @(due == null ? "" : AchSchedule.Local(due.Value).ToString("MMM d HH:mm"))</td>
+        <td>@x.Flow.Reason
+        @if (ops && !x.Origin && x.Flow.Distributed != null) { <a asp-action="Distribution" asp-route-id="@x.File">Incoming file</a> }
+        @if (ops && x.Flow.ReturnDue != null) { <a asp-action="ExceptionFile" asp-route-id="@x.Id">Return</a> }
+        </td></tr>
+    }
+    </tbody></table></div>
+</section>
+@if (ops) { <partial name="_Controls" model="Model" /> }
+@if (maker) { <partial name="_Originate" model="Model" /> }

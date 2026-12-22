@@ -34,6 +34,22 @@ public sealed class SimulationStateService(IDbContextFactory<BankingDbContext> d
         return result;
     }
 
+    public static async Task<LabClockMilestone> NextAchEvent(BankingDbContext db, Guid bankId, DateTimeOffset now,
+        IEnumerable<DateOnly> dates, CancellationToken token)
+    {
+        var fallback = LabClockPolicy.Next(now,dates);
+        var upcoming = await (from f in db.AchFlows join e in db.AchEntries on f.EntryId equals e.Id
+            where f.Timed && (e.OriginatingBankId == bankId || e.ReceivingBankId == bankId && f.Distributed != null)
+                && (f.Stage == "Accepted" || f.Stage == "Distributed" || f.Stage == "Return scheduled")
+            select new { f.Stage, f.DistributionDue, f.SettlementDue, f.ReturnDue }).ToListAsync(token);
+        return upcoming.Select(x => x.Stage switch
+        {
+            "Accepted" => new LabClockMilestone(x.DistributionDue!.Value,"ACH distribution"),
+            "Distributed" => new LabClockMilestone(x.SettlementDue!.Value,"ACH settlement"),
+            _ => new LabClockMilestone(x.ReturnDue!.Value,"ACH return settlement")
+        }).Where(x => x.At > now).Append(fallback).MinBy(x => x.At)!;
+    }
+
     public async Task<SimulationState> AdvanceToNextAchDateAsync(Guid bankId, CancellationToken token = default)
     {
         await using var probe = await dbFactory.CreateDbContextAsync(token);
@@ -47,7 +63,7 @@ public sealed class SimulationStateService(IDbContextFactory<BankingDbContext> d
             var dates = await db.AchEntries.Where(x => x.OriginatingBankId == bankId
                 && x.Status == AchEntryStatus.Batched && x.EffectiveEntryDate > date)
                 .Select(x => x.EffectiveEntryDate).Distinct().ToListAsync(token);
-            state.CurrentUtc = LabClockPolicy.Next(state.CurrentUtc, dates).At;
+            state.CurrentUtc = (await NextAchEvent(db,bankId,state.CurrentUtc,dates,token)).At;
             state.UpdatedDate = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(token);
             await transaction.CommitAsync(token);

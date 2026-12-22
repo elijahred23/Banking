@@ -51,5 +51,6 @@ SET QUOTED_IDENTIFIER ON;
 :r database/tables/052_CorrespondentPlatform.sql
 
 :r database/tables/053_Reserve.sql
+:r database/tables/054_AchOperations.sql
 
 PRINT 'BankingDb baseline schema is ready.';

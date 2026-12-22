@@ -1,4 +1,6 @@
 <nav class="subnav mb-4" aria-label="ACH sections">
+    @if (User.IsInRole(BankSecurity.Operations) || User.IsInRole(BankSecurity.PaymentCreator) || User.IsInRole(BankSecurity.ComplianceOfficer) || User.IsInRole(BankSecurity.PaymentApprover))
+    { <a class="btn btn-sm btn-primary" asp-controller="AchDesk" asp-action="Index">ACH control center</a> }
     <a class="btn btn-sm btn-outline-primary" asp-action="Instructions">How to create</a>
     <a class="btn btn-sm btn-outline-primary" asp-action="Index">Entries</a>
     <a class="btn btn-sm btn-outline-primary" asp-action="Batches">Batches</a>

@@ -255,7 +255,7 @@ public sealed class OperationsController(
         var wireEntries = await db.LedgerEntries.AsNoTracking().Where(x => x.WireTransfer.BankId == bankId)
             .Select(x => new { x.JournalId, x.Debit, x.Credit, x.CreatedDate }).ToListAsync(token);
         var achEntries = await db.AchLedgerEntries.AsNoTracking()
-            .Where(x => x.Entry.OriginatingBankId == bankId || x.Entry.ReceivingBankId == bankId)
+            .Where(x => x.BankId == bankId || x.BankId == null && (x.Entry.OriginatingBankId == bankId || x.Entry.ReceivingBankId == bankId))
             .Select(x => new { x.JournalId, x.Debit, x.Credit, x.CreatedDate }).ToListAsync(token);
         var checkEntries = await db.CheckLedgerEntries.AsNoTracking()
             .Where(x => x.CheckDeposit.DepositoryBankId == bankId || x.CheckDeposit.PayingBankId == bankId)

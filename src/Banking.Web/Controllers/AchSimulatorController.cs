@@ -69,12 +69,12 @@ public sealed class AchSimulatorController(IDbContextFactory<BankingDbContext> f
         var entries = await db.AchEntries.AsNoTracking().Include(x => x.Batch).ThenInclude(x => x!.File)
             .Include(x => x.OriginatingBank).Include(x => x.ReceivingBank)
             .Where(x => x.CreatedBy == AchTraffic.Maker && (x.OriginatingBankId == bankId
-                || x.ReceivingBankId == bankId && (x.Status == AchEntryStatus.SentToOperator
+                || x.ReceivingBankId == bankId && (x.Status == AchEntryStatus.SentToOperator && db.AchFlows.Any(f => f.EntryId == x.Id && f.Distributed != null)
                     || x.Status == AchEntryStatus.Settled || x.Status == AchEntryStatus.Posted
                     || x.Status == AchEntryStatus.Returned || x.Status == AchEntryStatus.NocReceived)))
             .OrderByDescending(x => x.CreatedDate).ThenBy(x => x.Id).Take(80).ToListAsync(token);
         var ids = entries.Select(x => x.Id).ToList();
-        var postings = await db.AchLedgerEntries.AsNoTracking().Where(x => ids.Contains(x.AchEntryId))
+        var postings = await db.AchLedgerEntries.AsNoTracking().Where(x => ids.Contains(x.AchEntryId) && (x.BankId == bankId || x.BankId == null && x.Entry.OriginatingBankId == bankId))
             .GroupBy(x => x.AchEntryId).Select(x => new { Id = x.Key, Debits = x.Sum(y => y.Debit),
                 Credits = x.Sum(y => y.Credit), Date = x.Max(y => y.CreatedDate) }).ToListAsync(token);
         var accounts = await db.Accounts.AsNoTracking().Include(x => x.Customer)

@@ -562,3 +562,53 @@ and journal evidence follow the active bank. Settings are audited lab controls.
 - Statements are live reports from the new journal onward, including interbank
   returns and external Treasury receipts. Earlier wires can have a decision without
   a journal. Reserve and bank records share SQL Server in this simulator.
+
+### ACH control center walkthrough
+
+Open **ACH entries → ACH control center** (`/AchDesk`). Start Banking.Web,
+Banking.AchService, Banking.MessageManager and Banking.FedAchSimulator together.
+The web outbox dispatcher must run. The ACH service also runs the receiving-bank
+posting and recurring-draft services. Use synthetic information only.
+
+1. In Operations, enable scheduled windows for the originating bank. The default
+   accelerated mode advances accepted entries on worker ticks. Enabling scheduling
+   applies at acknowledgment and permits advance submission for the next banking
+   day. Both modes preserve the original effective date.
+2. Optionally register a company and choose a settlement account, SEC codes, maker,
+   prefunding, daily and rolling limits, fees and review threshold. Mandatory
+   enrollment blocks unregistered IDs including studio traffic. Without that switch,
+   unregistered traffic uses the original bank exposure and funds checks.
+3. As Maker, enter a PPD credit or upload the example payroll CSV. File intake
+   validates the complete upload, saves the original text and creates drafts.
+   Repeated identical text is blocked. NACHA imports support the lab forward-file
+   subset. Generated files get fresh control totals and traces. Correct a rejected
+   upload and resubmit the corrected text. Use entry details for linked repairs,
+   prenotes, small verification credits, recurring drafts, retries or reversals.
+4. Switch to a separate Approver. Even the All permissions persona cannot release
+   its own ACH drafts. For registered companies, Compliance reviews new recipients,
+   velocity, duplicates, changed accounts, unusual amounts, payroll spikes and
+   elevated return activity. Hard limits and authorization checks still apply.
+5. Use the clock on Payment desk to reach distribution, then settlement. Wait for
+   the workers between advances. Check incoming files at the receiving bank.
+   A scheduled entry uses the Eastern-time [FedACH schedule](https://www.frbservices.org/resources/resource-centers/same-day-ach-resource-center/fedach-processing-schedule/).
+   The lab uses the [effective-dated Same Day limit](https://www.nacha.org/rules/increasing-same-day-ach-dollar-limit-10-million-0).
+   The warehouse uses shared UTC dates. Operator windows use Eastern time.
+6. Open settlement advice to compare each direction and participant pair with
+   the reserve receipt and bank GL. The operator aggregates due items in a pass.
+   Cash is booked once per group. ACH clearing discharges when customer posting
+   finishes. Collections await the receiving debit before customer credit.
+   Scheduled returns form separate groups. Use the control center to check
+   suspense and unsettled items at close.
+7. For a collection, record authorization at the originating bank. WEB requires
+   separate verification evidence. At the receiving bank set a default Review rule
+   using company ID * and add specific Allow limits or debit blocks. Operations
+   can release or decline exceptions. Return requests on posted entries require
+   an independent approver. For applicable disputes, enter WSUD and a fictional
+   statement reference. NOCs provide correction evidence without moving funds.
+
+This learning profile uses simplified return deadlines and simulated evidence.
+It does not validate external identities, collect signed statements or certify
+NACHA interchange. Incoming and type 98/99 exception downloads are reconstructed
+teaching files. Disputed returns are recorded for investigation without automatic
+re-debits. Suspense resolution and end-of-day close are manual. A clock jump
+creates one overdue recurring draft per active plan and never auto-approves it.

@@ -12,7 +12,19 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
     private readonly AchBatchProcessor processor = new(writer);
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.WhenAll(
         bus.ConsumeAsync<AchEntryCreated>(Queues.AchEntryCreated, ValidateAndBatchAsync, stoppingToken),
-        RunCutoffAsync(stoppingToken));
+        RunCutoffAsync(stoppingToken), PostIncomingAsync(stoppingToken));
+
+    private async Task PostIncomingAsync(CancellationToken token)
+    {
+        var receiver = new AchReceivingService(dbFactory);
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        while (await timer.WaitForNextTickAsync(token))
+        {
+            try { await receiver.Process(token); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            { logger.LogError(ex, "RDFI posting rolled back. Retrying durable items."); }
+        }
+    }
 
     private async Task ValidateAndBatchAsync(AchEntryCreated command, CancellationToken token)
     {
@@ -36,7 +48,11 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, configuration.GetValue("Ach:BatchCutoffSeconds", 5))));
         while (await timer.WaitForNextTickAsync(token))
         {
-            try { await CloseOpenBatchesAsync(token); }
+            try
+            {
+                await AchDrafts.RunPlans(dbFactory, token);
+                await CloseOpenBatchesAsync(token);
+            }
             catch (Exception exception) when (exception is not OperationCanceledException)
             { logger.LogError(exception, "ACH cutoff failed; open batches remain durable for the next attempt"); }
         }

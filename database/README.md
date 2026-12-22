@@ -201,3 +201,24 @@ Apply 202612220216_reserve.sql or start the upgraded web host before restarting 
 ReserveJournals records paired interbank movements from deployment onward. No historical
 postings are fabricated. ReserveMandates records Operations changes to the Fedwire
 daylight limit and optional shared-clock teaching window. Statements use UTC posting time.
+
+### ACH control center
+
+Run `202612220251_ach_operations.sql` once or use the web startup upgrade before
+restarting all ACH workers together. The baseline includes `054_AchOperations.sql`.
+The SQL upgrade adds nullable bank ownership to historical ACH journal lines.
+New lines have explicit ownership. No old balances, decisions or journals are regenerated.
+
+- `AchFlows` holds the unique processing state per entry, schedule, settlement group,
+  return group and review decisions. Use the group IDs to match reserve journals.
+- `AchDeskSettings`, `AchCompanies` and `AchControls` hold bank policy, onboarded
+  companies, debit authorization evidence and receiving-account rules.
+- `AchPlans`, `AchUploads` and `AchLinks` retain recurring instructions, original
+  uploaded text and draft provenance. Use synthetic data only.
+- `AchActivities` records changes and review evidence. Entry and file statuses
+  remain available for the existing inquiry screens.
+
+Drain old operator result messages before upgrading. The new consumer waits for a
+durable operator decision before acknowledging it. Investigate any legacy files
+already in SentToOperator with no durable decision. Re-deliver their original
+outbound file using the upgraded operator only after checking settlement evidence.

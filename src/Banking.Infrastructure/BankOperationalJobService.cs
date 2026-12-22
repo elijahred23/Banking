@@ -55,7 +55,7 @@ public sealed class BankOperationalJobService(IDbContextFactory<BankingDbContext
             }
             var wires = db.WireTransfers.AsNoTracking().Where(x => x.BankId == run.BankId);
             var ach = db.AchEntries.AsNoTracking().Where(x => x.OriginatingBankId == run.BankId
-                || x.ReceivingBankId == run.BankId && (x.Status == AchEntryStatus.SentToOperator || x.Status == AchEntryStatus.Settled
+                || x.ReceivingBankId == run.BankId && (x.Status == AchEntryStatus.SentToOperator && db.AchFlows.Any(f => f.EntryId == x.Id && f.Distributed != null) || x.Status == AchEntryStatus.Settled
                     || x.Status == AchEntryStatus.Posted || x.Status == AchEntryStatus.Returned || x.Status == AchEntryStatus.NocReceived));
 
             switch (run.Kind)

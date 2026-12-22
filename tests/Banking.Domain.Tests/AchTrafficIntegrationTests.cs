@@ -55,8 +55,8 @@ public sealed class AchTrafficIntegrationTests
                 await db.SaveChangesAsync();
                 await db.Database.ExecuteSqlRawAsync(sqlSeed);
                 await db.Database.ExecuteSqlRawAsync(sqlSeed);
-                Assert.Equal(82, await db.Accounts.CountAsync());
-                Assert.Equal(50, await db.Customers.CountAsync());
+                Assert.Equal(87, await db.Accounts.CountAsync());
+                Assert.Equal(55, await db.Customers.CountAsync());
                 await db.Entry(savings).ReloadAsync();
                 Assert.Equal(123.45m, savings.Balance);
             }
@@ -122,7 +122,13 @@ public sealed class AchTrafficIntegrationTests
                         var sign = AchRules.IsCredit(entry.TransactionCode) ? 1m : -1m;
                         Assert.Equal(balances[receiver.Id] + sign * entry.Amount, receiver.Balance);
                         var lines = await db.AchLedgerEntries.Where(x => x.AchEntryId == entry.Id).ToListAsync();
-                        Assert.Equal(4, lines.Count);
+                        Assert.Equal(8, lines.Count);
+                        Assert.All(lines.GroupBy(x => x.BankId), side =>
+                        {
+                            Assert.NotNull(side.Key);
+                            Assert.Equal(4, side.Count());
+                            Assert.Equal(side.Sum(x => x.Debit), side.Sum(x => x.Credit));
+                        });
                         Assert.True(JournalControl.IsBalanced(lines.Select(x => new JournalLine(x.Debit, x.Credit))));
                     }
                     var expectedCash = new Dictionary<Guid, decimal>(cash);
@@ -161,7 +167,7 @@ public sealed class AchTrafficIntegrationTests
                 }
                 await using (var db = factory.CreateDbContext())
                 {
-                    Assert.Equal(generated.Count * 4, await db.AchLedgerEntries.CountAsync(x => ids.Contains(x.AchEntryId)));
+                    Assert.Equal(generated.Count * 8, await db.AchLedgerEntries.CountAsync(x => ids.Contains(x.AchEntryId)));
                     Assert.Equal(balances.Values.Sum(), await db.Accounts.SumAsync(x => x.Balance));
                 }
             }

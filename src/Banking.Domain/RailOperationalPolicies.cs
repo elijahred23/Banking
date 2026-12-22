@@ -1,22 +1,20 @@
 namespace Banking.Domain;
 
 public sealed record AchProcessingWindow(string Name, TimeOnly Cutoff, bool SameDay,
-    DateOnly SettlementDate);
+    DateOnly SettlementDate, TimeOnly Distribution, TimeOnly Settlement);
 
 public static class AchOperatingPolicy
 {
-    private static readonly (string Name, TimeOnly Cutoff, bool SameDay)[] Windows =
-    [
-        ("Morning", new TimeOnly(10, 30), true),
-        ("Afternoon", new TimeOnly(14, 45), true),
-        ("Evening", new TimeOnly(17, 0), false)
-    ];
-
-    public static IReadOnlyList<AchProcessingWindow> For(DateTimeOffset simulatedNow) => Windows
-        .Select(x => new AchProcessingWindow(x.Name, x.Cutoff, x.SameDay,
-            x.SameDay ? DateOnly.FromDateTime(simulatedNow.UtcDateTime)
-                : AchBusinessCalendar.NextBankingDay(DateOnly.FromDateTime(simulatedNow.UtcDateTime))))
-        .ToList();
+    public static IReadOnlyList<AchProcessingWindow> For(DateTimeOffset simulatedNow)
+    {
+        var date = AchSchedule.Day(simulatedNow);
+        if (!AchBusinessCalendar.IsBankingDay(date)) date = AchBusinessCalendar.NextBankingDay(date);
+        return [
+            new("Morning", new(10, 30), true, date, new(12, 0), new(13, 0)),
+            new("Afternoon", new(14, 45), true, date, new(16, 0), new(17, 0)),
+            new("Evening", new(16, 45), true, date, new(17, 30), new(18, 0))
+        ];
+    }
 
     public static DateOnly ReturnDeadline(DateOnly settlementDate, int bankingDays)
     {

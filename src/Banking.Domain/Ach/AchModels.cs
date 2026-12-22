@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 namespace Banking.Domain;
 
 public enum AchStandardEntryClass { Ppd, Ccd, Ctx, Web, Tel, Iat }
-public enum AchTransactionCode { CheckingCredit = 22, CheckingDebit = 27, SavingsCredit = 32, SavingsDebit = 37 }
+public enum AchTransactionCode { CheckingCredit = 22, CheckingDebit = 27, SavingsCredit = 32, SavingsDebit = 37, CheckingPrenote = 23, SavingsPrenote = 33 }
 public enum AchEntryStatus { PendingApproval, Entered, Validated, Batched, SentToOperator, Settled, Returned, NocReceived, Posted, Rejected }
 public enum AchPaymentPurpose { Payroll, VendorPayment, ConsumerDebit, TaxPaymentEftps }
 public enum AchProcessingScenario
@@ -109,6 +109,7 @@ public sealed class AchNotificationOfChange
 
 public sealed class AchLedgerEntry
 {
+    public Guid? BankId { get; set; }
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid JournalId { get; set; }
     public Guid AchEntryId { get; set; }

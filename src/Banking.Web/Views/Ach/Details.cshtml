@@ -5,6 +5,7 @@
     <span class="badge text-bg-light align-self-start">@entry.Status</span>
 </div>
 <partial name="_AchNav" />
+<partial name="_Processing" model="Model" />
 <partial name="_PaymentAttention" model="PaymentAttentionPolicy.For(entry)" />
 @if (entry.OriginatingBankId == Model.Bank.Id && entry.AchBatchId is Guid batchId)
 {
@@ -36,7 +37,7 @@
     <section class="surface p-4 mb-4">
         <div class="eyebrow">DUAL CONTROL</div><h2 class="h5">Independent release required</h2>
         <p class="text-secondary">Created by <strong>@(entry.CreatedBy ?? "legacy workflow")</strong>. No hold, batch, file, or value movement exists yet.</p>
-        @if (User.IsInRole(BankSecurity.PaymentApprover) && (User.HasAllPermissions() || !string.Equals(entry.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase)))
+        @if (User.IsInRole(BankSecurity.PaymentApprover) && !string.Equals(entry.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase))
         {
             @if (!Model.Exposure.WithinLimit) { <div class="alert alert-danger">Projected teaching exposure @Model.Exposure.Proposed.ToString("C") exceeds the @Model.Exposure.Limit.ToString("C") limit. Approval may still be followed by ODFI rejection.</div> }
             <div class="d-flex flex-wrap gap-2">
@@ -48,11 +49,14 @@
     </section>
 }
 
+@if (entry.OriginatingBankId == Model.Bank.Id)
+{
 <section class="surface p-4 mb-4">
     <div class="d-flex justify-content-between flex-wrap gap-2"><div><div class="eyebrow">EXPOSURE</div><h2 class="h5">ODFI credit exposure</h2></div><strong>@Model.Exposure.Proposed.ToString("C") / @Model.Exposure.Limit.ToString("C")</strong></div>
     <div class="progress mb-2" role="progressbar"><div class="progress-bar" style="width:@Math.Min(100, Model.Exposure.Limit == 0 ? 100 : Model.Exposure.Proposed / Model.Exposure.Limit * 100)%"></div></div>
     <p class="form-text mb-0">Approval, ODFI validation, and exposure acceptance are separate decisions.</p>
 </section>
+}
 
 <section class="surface p-4 mb-4">
     <div class="eyebrow">STATE EVIDENCE</div><h2 class="h4">Who acted, what changed, and whether value moved</h2>

@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Banking.Infrastructure;
 
-public sealed class BankingDbContext(DbContextOptions<BankingDbContext> options) : DbContext(options)
+public sealed partial class BankingDbContext(DbContextOptions<BankingDbContext> options) : DbContext(options)
 {
     public DbSet<CorrespondentAuthorizationEvent> CorrespondentAuthorizationEvents => Set<CorrespondentAuthorizationEvent>();
     public DbSet<CorrespondentServiceAgreement> CorrespondentServiceAgreements => Set<CorrespondentServiceAgreement>();
@@ -112,6 +112,7 @@ public sealed class BankingDbContext(DbContextOptions<BankingDbContext> options)
         mandate.Property(x => x.PreviousLimit).HasPrecision(19, 4);
         mandate.Property(x => x.CreditLimit).HasPrecision(19, 4);
         mandate.HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId).OnDelete(DeleteBehavior.Restrict);
+        ConfigureAchOperations(modelBuilder);
         FedFundsModelConfiguration.Configure(modelBuilder);
         StatementModelConfiguration.Configure(modelBuilder);
         CorrespondentPlatformConfiguration.Configure(modelBuilder);

@@ -18,7 +18,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
         var bank = await db.Banks.AsNoTracking().SingleAsync(x => x.Id == bankId, token);
         var entries = await db.AchEntries.Where(x => x.OriginatingBankId == bankId
-                || x.ReceivingBankId == bankId && (x.Status == AchEntryStatus.SentToOperator
+                || x.ReceivingBankId == bankId && (x.Status == AchEntryStatus.SentToOperator && db.AchFlows.Any(f => f.EntryId == x.Id && f.Distributed != null)
                     || x.Status == AchEntryStatus.Settled || x.Status == AchEntryStatus.Posted
                     || x.Status == AchEntryStatus.Returned || x.Status == AchEntryStatus.NocReceived))
             .OrderByDescending(x => x.CreatedDate).AsNoTracking().ToListAsync(token);
@@ -53,7 +53,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
     {
         await using var db = await dbFactory.CreateDbContextAsync(token);
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
-        return View(await PopulateAsync(new CreateAchViewModel(), bankId, db, token));
+        return View(await PopulateAsync(new CreateAchViewModel { EffectiveEntryDate = await FirstDate(db, token) }, bankId, db, token));
     }
 
     [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentCreator)]
@@ -69,7 +69,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
         if (account is not null)
         {
             var candidate = Candidate(model, account, bankId);
-            foreach (var error in AchRules.Validate(candidate, DateOnly.FromDateTime(DateTime.Today)))
+            foreach (var error in AchRules.Validate(candidate, await FirstDate(db, token)))
                 ModelState.AddModelError(error.Field, error.Message);
             if (AchRules.IsCredit(model.TransactionCode) && account.AvailableBalance < model.Amount)
                 ModelState.AddModelError(nameof(model.Amount), "The originating account has insufficient available funds.");
@@ -121,7 +121,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
         var entry = await db.AchEntries.Include(x => x.OriginatingAccount).ThenInclude(x => x.Customer)
             .Include(x => x.Batch).ThenInclude(x => x!.File)
             .AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && (x.OriginatingBankId == bankId
-                || x.ReceivingBankId == bankId && (x.Status == AchEntryStatus.SentToOperator
+                || x.ReceivingBankId == bankId && (x.Status == AchEntryStatus.SentToOperator && db.AchFlows.Any(f => f.EntryId == x.Id && f.Distributed != null)
                     || x.Status == AchEntryStatus.Settled || x.Status == AchEntryStatus.Posted
                     || x.Status == AchEntryStatus.Returned || x.Status == AchEntryStatus.NocReceived)), token);
         if (entry is null) return NotFound();
@@ -130,19 +130,21 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
             .AsNoTracking().ToListAsync(token);
         var nocs = await db.AchNotificationsOfChange.Where(x => x.AchEntryId == id).OrderBy(x => x.ReceivedDate)
             .AsNoTracking().ToListAsync(token);
-        var journal = await db.AchLedgerEntries.Where(x => x.AchEntryId == id).OrderBy(x => x.CreatedDate)
+        var journal = await db.AchLedgerEntries.Where(x => x.AchEntryId == id && (x.BankId == bankId || x.BankId == null && entry.OriginatingBankId == bankId)).OrderBy(x => x.CreatedDate)
             .AsNoTracking().ToListAsync(token);
-        var receiver = entry.ReceivingBankId is null ? null : await db.Accounts.Include(x => x.Customer)
+        var receiver = entry.ReceivingBankId != bankId ? null : await db.Accounts.Include(x => x.Customer)
             .AsNoTracking().FirstOrDefaultAsync(x => x.Customer.BankId == entry.ReceivingBankId
                 && x.AccountNumber == entry.ReceivingAccountNumber, token);
-        var balances = new List<AchBalanceViewModel>
-        {
-            new($"Originator · {entry.OriginatingAccount.Customer.Name}", entry.OriginatingAccount.Balance,
-                entry.OriginatingAccount.HeldBalance, entry.OriginatingAccount.AvailableBalance)
-        };
+        var balances = new List<AchBalanceViewModel>();
+        if (entry.OriginatingBankId == bankId)
+            balances.Add(new($"Originator · {entry.OriginatingAccount.Customer.Name}", entry.OriginatingAccount.Balance,
+                entry.OriginatingAccount.HeldBalance, entry.OriginatingAccount.AvailableBalance));
+        var flow = await db.AchFlows.AsNoTracking().SingleOrDefaultAsync(x => x.EntryId == id, token);
+        var activity = await db.AchActivities.AsNoTracking().Where(x => x.BankId == bankId && x.EntryId == id)
+            .OrderBy(x => x.At).ToListAsync(token);
         if (receiver is not null) balances.Add(new($"Receiver · {receiver.Customer.Name}", receiver.Balance,
             receiver.HeldBalance, receiver.AvailableBalance));
-        var currentExposure = await db.AchEntries.Where(x => x.OriginatingBankId == entry.OriginatingBankId
+        var currentExposure = await db.AchEntries.Where(x => x.OriginatingBankId == bankId
                 && x.Id != entry.Id && (x.Status == AchEntryStatus.Validated || x.Status == AchEntryStatus.Batched
                     || x.Status == AchEntryStatus.SentToOperator)
                 && (x.TransactionCode == AchTransactionCode.CheckingCredit
@@ -151,10 +153,10 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
         var proposed = currentExposure + (AchRules.IsCredit(entry.TransactionCode)
             && entry.Status == AchEntryStatus.PendingApproval ? entry.Amount : 0m);
         var exposure = new AchExposureViewModel(currentExposure, proposed,
-            await db.Banks.Where(x => x.Id == entry.OriginatingBankId).Select(x => x.AchExposureLimit).SingleAsync(token));
+            bank.AchExposureLimit);
         return View(new AchDetailsViewModel(bank, entry, entry.Batch, entry.Batch?.File,
             returns, nocs, journal, BuildLifecycle(entry, returns, nocs, journal), balances,
-            exposure, AchLearningPolicy.DecisionFor(entry)));
+            exposure, AchLearningPolicy.DecisionFor(entry), flow, activity));
     }
 
     [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentApprover)]
@@ -172,8 +174,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
             return RedirectToAction(nameof(Details), new { id });
         }
         var selfApproval = string.Equals(entry.CreatedBy, User.Identity!.Name, StringComparison.OrdinalIgnoreCase);
-        var isRepair = await db.StudioAchRepairs.AnyAsync(x => x.BankId == bankId && x.ReplacementEntryId == id, token);
-        if (selfApproval && (!User.HasAllPermissions() || isRepair))
+        if (selfApproval)
         {
             TempData["Error"] = "The entry creator cannot approve their own ACH entry.";
             return RedirectToAction(nameof(Details), new { id });
@@ -310,13 +311,13 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
     {
         var now = await simulation.UtcNowAsync(token);
         var windows = AchOperatingPolicy.For(now);
-        var today = DateOnly.FromDateTime(now.UtcDateTime);
-        var time = TimeOnly.FromDateTime(now.UtcDateTime);
+        var today = AchSchedule.Day(now);
+        var time = TimeOnly.FromDateTime(AchSchedule.Local(now).DateTime);
         var next = AchBusinessCalendar.IsBankingDay(today) ? windows.FirstOrDefault(x => x.Cutoff > time) : null;
         var nextDate = next?.SettlementDate ?? AchBusinessCalendar.NextBankingDay(today);
         var action = next is null
             ? $"All teaching cutoffs have passed or today is not a banking day. Move the item to {nextDate:yyyy-MM-dd}."
-            : $"Next eligible window: {next.Name} at {next.Cutoff}. Expected settlement date: {next.SettlementDate:yyyy-MM-dd}.";
+            : $"Next eligible window: {next.Name} at {next.Cutoff} ET ({next.Cutoff - time:hh\\:mm} remaining). Expected settlement date: {next.SettlementDate:yyyy-MM-dd}.";
         return View(new AchWindowsViewModel(now, windows, action, nextDate));
     }
 
@@ -358,7 +359,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
     {
         await using var db = await dbFactory.CreateDbContextAsync(token);
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
-        return View(await PopulateEftpsAsync(new CreateEftpsViewModel(), bankId, db, token));
+        return View(await PopulateEftpsAsync(new CreateEftpsViewModel { SettlementDate = await FirstDate(db, token) }, bankId, db, token));
     }
 
     [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentCreator)]
@@ -369,7 +370,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
         var account = await db.Accounts.Include(x => x.Customer)
             .SingleOrDefaultAsync(x => x.Id == model.OriginatingAccountId && x.Customer.BankId == bankId, token);
         if (account is null) ModelState.AddModelError(nameof(model.OriginatingAccountId), "Select an account owned by the active bank.");
-        if (model.SettlementDate < DateOnly.FromDateTime(DateTime.Today))
+        if (model.SettlementDate < await FirstDate(db, token))
             ModelState.AddModelError(nameof(model.SettlementDate), "The settlement date cannot be in the past.");
         else if (!AchBusinessCalendar.IsBankingDay(model.SettlementDate))
             ModelState.AddModelError(nameof(model.SettlementDate), "The settlement date must be a Federal Reserve banking day.");
@@ -496,6 +497,12 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
         return model;
     }
 
+    private static async Task<DateOnly> FirstDate(BankingDbContext db, CancellationToken token)
+    {
+        var today = DateOnly.FromDateTime((await AchProcessing.Clock(db,token)).UtcDateTime);
+        return AchBusinessCalendar.IsBankingDay(today) ? today : AchBusinessCalendar.NextBankingDay(today);
+    }
+
     private static async Task<AchFormData> FormDataAsync(Guid bankId, BankingDbContext db, CancellationToken token)
     {
         var country = await db.Banks.Where(x => x.Id == bankId).Select(x => x.CountryCode).SingleAsync(token);
@@ -512,7 +519,15 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
             .OrderByDescending(x => x.CreatedDate).Take(50)
             .Select(x => new AchHistoryChoice(x.CompanyName, x.CompanyId, x.EntryDescription, x.Addenda05))
             .AsNoTracking().ToListAsync(token);
-        return new(accounts, receivers, history);
+        var profiles = await db.AchCompanies.Where(x => x.BankId == bankId && x.Active)
+            .Select(x => new AchHistoryChoice(x.Name,x.CompanyId,"PAYMENT",null)).ToListAsync(token);
+        var participants = await db.Banks.Where(x => x.Id != bankId && x.CountryCode == country)
+            .Select(x => new { x.Name, x.RoutingNumber }).ToListAsync(token);
+        foreach (var b in participants)
+            receivers.AddRange(LabBeneficiary.Published(b.RoutingNumber).Where(x => x.Account.Length <= 17)
+                .Select(x => new AchReceiverChoice(b.Name,x.Name,b.RoutingNumber,x.Account)));
+        return new(accounts, receivers.DistinctBy(x => (x.RoutingNumber,x.AccountNumber)).ToList(),
+            profiles.Concat(history).ToList(),await FirstDate(db,token));
     }
 
     private static List<SelectListItem> AccountItems(IEnumerable<AchAccountChoice> accounts) => accounts
@@ -552,7 +567,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
                 data.Accounts.Where(x => x.AvailableBalance > 0).Select(x => Option($"{Math.Min(100m, x.AvailableBalance):C} from {x.CustomerName}",
                     $"{x.AvailableBalance:C} available", (nameof(CreateAchViewModel.OriginatingAccountId), x.Id.ToString()),
                     (nameof(CreateAchViewModel.Amount), Math.Min(100m, x.AvailableBalance).ToString("0.00")))).ToList()),
-            [nameof(CreateAchViewModel.EffectiveEntryDate)] = DateChoices(nameof(CreateAchViewModel.EffectiveEntryDate), "Banking-day effective dates"),
+            [nameof(CreateAchViewModel.EffectiveEntryDate)] = DateChoices(data.Date, nameof(CreateAchViewModel.EffectiveEntryDate), "Banking-day effective dates"),
             [nameof(CreateAchViewModel.EntryDescription)] = Choices("Entry descriptions", "Use 1 to 10 characters.",
                 TextOptions(data.History.Select(x => x.EntryDescription).Concat(["PAYROLL", "VENDOR", "PAYMENT"]), nameof(CreateAchViewModel.EntryDescription))),
             [nameof(CreateAchViewModel.CaseType)] = EnumChoices<AchLearningCaseType>(nameof(CreateAchViewModel.CaseType), "Exercise modes", "Blind modes choose a deterministic hidden condition. Predict the operational outcome from the resulting evidence."),
@@ -571,7 +586,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
         if (companyOptions.Count == 0)
             companyOptions.AddRange(data.Accounts.Select(x => Option(x.CustomerName, "Customer name from this bank",
                 (nameof(CreateEftpsViewModel.CompanyName), x.CustomerName[..Math.Min(16, x.CustomerName.Length)]))));
-        var periodOptions = Enumerable.Range(0, 4).Select(offset => DateOnly.FromDateTime(DateTime.Today).AddMonths(-3 * offset))
+        var periodOptions = Enumerable.Range(0, 4).Select(offset => data.Date.AddMonths(-3 * offset))
             .Select(x => new DateOnly(x.Year, ((x.Month - 1) / 3 + 1) * 3, 1))
             .Select(x => x.AddMonths(1).AddDays(-1))
             .Select(x => Option(x.ToString("yyyy-MM-dd"), "Calendar quarter end",
@@ -589,14 +604,14 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
                 data.Accounts.Where(x => x.AvailableBalance > 0).Select(x => Option($"{Math.Min(100m, x.AvailableBalance):C} from {x.CustomerName}",
                     $"{x.AvailableBalance:C} available", (nameof(CreateEftpsViewModel.OriginatingAccountId), x.Id.ToString()),
                     (nameof(CreateEftpsViewModel.Amount), Math.Min(100m, x.AvailableBalance).ToString("0.00")))).ToList()),
-            [nameof(CreateEftpsViewModel.SettlementDate)] = DateChoices(nameof(CreateEftpsViewModel.SettlementDate), "Banking-day settlement dates"),
+            [nameof(CreateEftpsViewModel.SettlementDate)] = DateChoices(data.Date, nameof(CreateEftpsViewModel.SettlementDate), "Banking-day settlement dates"),
             [nameof(CreateEftpsViewModel.CaseType)] = EnumChoices<AchLearningCaseType>(nameof(CreateEftpsViewModel.CaseType), "Exercise modes", "Blind modes choose a deterministic hidden condition. Predict the outcome from the resulting evidence.")
         };
     }
 
-    private static AchFieldChoices DateChoices(string field, string title)
+    private static AchFieldChoices DateChoices(DateOnly today, string field, string title)
     {
-        var date = DateOnly.FromDateTime(DateTime.Today).AddDays(-1);
+        var date = today.AddDays(-1);
         var options = new List<AchValueOption>();
         while (options.Count < 5)
         {
@@ -654,7 +669,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
         new(label, detail, values.ToDictionary(x => x.Field, x => x.Value));
 
     private sealed record AchFormData(IReadOnlyList<AchAccountChoice> Accounts,
-        IReadOnlyList<AchReceiverChoice> Receivers, IReadOnlyList<AchHistoryChoice> History);
+        IReadOnlyList<AchReceiverChoice> Receivers, IReadOnlyList<AchHistoryChoice> History, DateOnly Date);
     private sealed record AchAccountChoice(Guid Id, string CustomerName, string AccountNumber, decimal AvailableBalance);
     private sealed record AchReceiverChoice(string BankName, string CustomerName, string RoutingNumber, string AccountNumber);
     private sealed record AchHistoryChoice(string CompanyName, string CompanyId, string EntryDescription, string? Addenda05);

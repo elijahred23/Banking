@@ -1,0 +1,80 @@
+@model AchDeskModel
+<section class="surface p-4 mb-4" id="controls">
+<h2 class="h4">ACH companies</h2>
+<p>Registered companies use profile limits and debit authorizations even when enrollment is optional. Each entry requires a separate approver. With mandatory enrollment, unregistered companies are rejected.</p>
+@foreach (var c in Model.Companies)
+{
+    <details class="border-top py-2"><summary>@c.CompanyId · @c.Name · @(c.Active ? "Active" : "Suspended") · @c.Risk risk</summary>
+    <p>@Model.Accounts.GetValueOrDefault(c.AccountId) · @c.Allowed · Maker @(c.Originator == "" ? "Any authorized maker" : c.Originator) · Same day @c.SameDay · Prefund @c.Prefund</p>
+    <p>Daily credits @c.DailyCredits.ToString("C") · debits @c.DailyDebits.ToString("C") · item @c.PerEntry.ToString("C") · rolling @c.Rolling.ToString("C") · review @c.ReviewAbove.ToString("C") · fee @c.Fee.ToString("C")</p>
+    @if (Model.Usage.TryGetValue(c.CompanyId,out var usage))
+    {
+        <p>Effective on @Model.Day · Credits @usage.Credits.ToString("C") · Debits @usage.Debits.ToString("C") ·
+            Seven-day usage @usage.Rolling.ToString("C") · Settled fees @usage.Fees.ToString("C") ·
+            30-day returns @usage.Returned / @usage.Count (@(((decimal)usage.Returned / usage.Count).ToString("P1")))</p>
+    }
+    <a asp-action="Index" asp-route-company="@c.Id" asp-fragment="company">Edit or suspend</a></details>
+}
+@{
+    var profile = Model.Companies.FirstOrDefault(x => x.Id.ToString() == Context.Request.Query["company"]) ??
+        new AchCompany { Active=true, SameDay=true, Prefund=true, DailyCredits=1000000, DailyDebits=250000,
+            ReviewAbove=25000, Rolling=3000000, PerEntry=100000, Allowed="Ppd,Ccd" };
+}
+<details id="company" open="@(profile.CompanyId.Length > 0)" class="mt-3"><summary>Enroll or update a company</summary>
+<form asp-action="Company" method="post" class="row g-3 mt-1">
+<label class="col-md-4">Company ID <input class="form-control" name="companyId" value="@profile.CompanyId" required maxlength="10"></label>
+<label class="col-md-4">Company name <input class="form-control" name="name" value="@profile.Name" required maxlength="16"></label>
+<label class="col-md-4">Settlement account <select class="form-select" name="accountId" required>
+<option value="">Select</option>
+@foreach (var a in Model.Accounts) { <option selected="@(a.Key == profile.AccountId)" value="@a.Key">@a.Value</option> }
+</select></label>
+@foreach (var (name,label,value) in new[] { ("dailyCredits","Daily credits",profile.DailyCredits),("dailyDebits","Daily debits",profile.DailyDebits),("perEntry","Per entry",profile.PerEntry),("rolling","Seven-day exposure",profile.Rolling),("reviewAbove","Review threshold",profile.ReviewAbove),("fee","Fee per settled entry",profile.Fee) })
+{
+    <label class="col-md-4">@label <input class="form-control" type="number" step="0.01" min="0" name="@name" required value="@value.ToString("0.00")"></label>
+}
+<label class="col-md-6">Authorized maker (blank allows any maker)<input class="form-control" name="originator" maxlength="120" value="@profile.Originator" placeholder="@User.Identity?.Name"></label>
+<label class="col-md-6">Risk <select class="form-select" name="risk"><option>Standard</option><option selected="@(profile.Risk == "High")">High</option></select></label>
+<fieldset class="col-12"><legend class="h6">Allowed SEC codes</legend>
+@foreach (var code in new[] {"Ppd","Ccd","Ctx","Web","Tel"}) {
+    <label class="me-3"><input name="allowed" type="checkbox" checked="@profile.Allowed.Split(',').Contains(code)" value="@code"> @code.ToUpperInvariant()</label>
+}
+</fieldset>
+<div class="d-flex align-items-center flex-wrap gap-3">
+<label><input name="active" type="checkbox" value="true" checked="@profile.Active"> Active</label>
+<label><input name="sameDay" type="checkbox" value="true" checked="@profile.SameDay"> Same Day ACH</label>
+<label><input name="prefund" type="checkbox" value="true" checked="@profile.Prefund"> Require collected funds</label>
+<button class="btn btn-primary">Save company by ID</button>
+</div></form></details>
+</section>
+<section class="surface p-4 mb-4">
+<h2 class="h4">Authorization, stop payments &amp; positive pay</h2>
+<p>For origination, record the external debit account and evidence. WEB also requires a Verified rule. For incoming debits, choose the local account and company. Use * for a default review rule and add company allowances.</p>
+<form asp-action="Control" method="post" class="row g-3">
+<label class="col-md-4">Local account <select name="accountId" class="form-select" required>
+<option value="">Select</option>@foreach (var a in Model.Accounts) { <option value="@a.Key">@a.Value</option> }
+</select></label>
+<label class="col-md-4">Company ID <input name="companyId" class="form-control" required maxlength="10"></label>
+<label class="col-md-4">Rule <select name="kind" class="form-select">
+<optgroup label="Originator authorization"><option>Recurring</option><option>One time</option><option>Verified</option></optgroup>
+<optgroup label="Receiving bank"><option>Stop</option><option>Block</option><option>Review</option><option>Allow</option></optgroup>
+</select></label>
+<label class="col-md-4">External ABA <input name="routing" class="form-control" maxlength="9"></label>
+<label class="col-md-4">External account <input name="target" class="form-control" maxlength="17"></label>
+<label class="col-md-4">Maximum debit <input type="number" name="limit" value="0" step="0.01" min="0" required class="form-control"></label>
+<label class="col-md-4">Starts <input name="starts" type="date" required value="@Model.NextDate.ToString("yyyy-MM-dd")" class="form-control"></label>
+<label class="col-md-4">Expires <input name="expires" type="date" required value="@Model.NextDate.AddYears(1).ToString("yyyy-MM-dd")" class="form-control"></label>
+<label class="col-md-4">Simulated evidence reference <input name="evidence" required maxlength="240" class="form-control"></label>
+<div><button class="btn btn-outline-primary">Record rule</button></div>
+</form>
+@foreach (var c in Model.Controls)
+{
+    <div class="border-top py-2 mt-2">@Model.Accounts.GetValueOrDefault(c.AccountId) · @c.CompanyId · @c.Kind · @c.Target · @c.Limit.ToString("C") · @c.Starts – @c.Expires · @c.Evidence
+    @if (c.Active) { <form class="d-inline" asp-action="Revoke" method="post"><button class="btn btn-outline-danger btn-sm" name="id" value="@c.Id">Revoke</button></form> }
+    else { <strong>Revoked</strong> }
+    @if (c.UsedBy.HasValue) { <span>Used</span> }
+    </div>
+}
+<details class="mt-4"><summary>Last 50 activity records</summary>
+@foreach (var x in Model.History) { <p>@x.At.ToString("u") · @x.Actor · @x.Kind · @x.Detail</p> }
+</details>
+</section>

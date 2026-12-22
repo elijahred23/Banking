@@ -52,7 +52,7 @@ public sealed class BankReportBuilder(IDbContextFactory<BankingDbContext> factor
             var wires = db.WireTransfers.AsNoTracking().Where(x => x.BankId == run.BankId
                 && x.CreatedDate >= from && x.CreatedDate < run.RequestedAt);
             var ach = db.AchEntries.AsNoTracking().Where(x => (x.OriginatingBankId == run.BankId
-                    || x.ReceivingBankId == run.BankId && (x.Status == AchEntryStatus.SentToOperator
+                    || x.ReceivingBankId == run.BankId && (x.Status == AchEntryStatus.SentToOperator && db.AchFlows.Any(f => f.EntryId == x.Id && f.Distributed != null)
                         || x.Status == AchEntryStatus.Settled || x.Status == AchEntryStatus.Posted
                         || x.Status == AchEntryStatus.Returned || x.Status == AchEntryStatus.NocReceived))
                 && x.CreatedDate >= from && x.CreatedDate < run.RequestedAt);
