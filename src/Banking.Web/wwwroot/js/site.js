@@ -10,6 +10,10 @@ document.addEventListener("click", event => {
     Object.entries(values).forEach(([field, value]) => {
         const control = document.getElementById(field);
         if (!control) return;
+        // A domestic beneficiary may support both rails. Keep an explicit Fedwire selection.
+        const wire = option.closest("#wire-create-form");
+        if (wire && values.ReceiverBankId && field === "Rail" &&
+            control.value === wire.dataset.fedwire && value === wire.dataset.fednow) return;
         control.value = value;
         control.dispatchEvent(new Event("input", { bubbles: true }));
         control.dispatchEvent(new Event("change", { bubbles: true }));

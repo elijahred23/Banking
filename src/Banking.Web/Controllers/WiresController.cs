@@ -1036,7 +1036,8 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
         model.Accounts = accountData.Select(x => new SelectListItem(
             $"{x.CustomerName} · {x.AccountNumber} · available {x.AvailableBalance:C}", x.Id.ToString())).ToList();
         var bankData = await db.Banks.Where(x => x.Id != bankId).OrderBy(x => x.Name)
-            .Select(x => new { x.Id, x.Name, x.CountryCode, x.Bic })
+            .Select(x => new WireDestinationChoice(x.Id, x.Name, x.RoutingNumber, x.Bic, x.CountryCode,
+                x.FedNowEnabled && x.FedNowReceiveEnabled && x.FedNowOnline, x.SwiftEnabled))
             .AsNoTracking().ToListAsync(token);
         model.Banks = bankData.Select(x => new SelectListItem(
             $"{x.Name} · {x.CountryCode} · BIC {x.Bic}", x.Id.ToString())).ToList();
@@ -1045,13 +1046,19 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
             .Select(x => new SelectListItem(x == PaymentRail.SwiftCbprPlus
                 ? "SWIFT international wire (CBPR+)" : x.ToString(), ((int)x).ToString())).ToList();
         var sender = await db.Banks.AsNoTracking().SingleAsync(x => x.Id == bankId, token);
-        var destinations = await db.Banks.Where(x => x.Id != bankId).OrderBy(x => x.Name)
-            .Select(x => new WireDestinationChoice(x.Id, x.Name, "Beneficiary supplied separately", "", x.CountryCode,
-                x.FedNowEnabled && x.FedNowReceiveEnabled && x.FedNowOnline, x.SwiftEnabled))
-            .AsNoTracking().ToListAsync(token);
+        var recent = await db.WireTransfers.AsNoTracking()
+            .Where(x => x.BankId == bankId && x.SenderBankId == bankId && x.Direction == WireDirection.Outgoing
+                && x.TransferType == WireTransferType.CustomerCreditTransfer
+                && (x.Status == WireStatus.Settled || x.Status == WireStatus.Completed)
+                && x.ReceiverName.Trim() != "" && x.BeneficiaryAccountNumber.Trim() != "")
+            .OrderByDescending(x => x.CreatedDate).Take(100)
+            .Select(x => new { x.ReceiverBankId, x.ReceiverName, x.BeneficiaryAccountNumber })
+            .ToListAsync(token);
+        var history = recent.ToLookup(x => x.ReceiverBankId,
+            x => new LabBeneficiary(x.ReceiverName, x.BeneficiaryAccountNumber));
         model.SenderBankName = sender.Name;
         model.SenderMasterAccountBalance = sender.MasterAccountBalance;
-        model.Choices = WireChoices(sender, accountData, destinations, model.CustomerReference);
+        model.Choices = WireChoices(sender, accountData, bankData, history, model.CustomerReference);
         return model;
     }
 
@@ -1121,18 +1128,36 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
 
     private static Dictionary<string, AchFieldChoices> WireChoices(Bank sender,
         IReadOnlyList<WireAccountChoice> accounts, IReadOnlyList<WireDestinationChoice> destinations,
-        string currentReference)
+        ILookup<Guid, LabBeneficiary> history, string currentReference)
     {
-        var beneficiaryOptions = destinations.Where(x => x.CountryCode == sender.CountryCode || x.SwiftEnabled).Select(x =>
+        var bankOptions = new List<AchValueOption>();
+        var beneficiaryOptions = new List<AchValueOption>();
+        var priorOptions = new List<AchValueOption>();
+        foreach (var destination in destinations)
         {
-            var rail = x.CountryCode != sender.CountryCode && x.SwiftEnabled
-                ? PaymentRail.SwiftCbprPlus
-                : sender.FedNowEnabled && sender.FedNowSendEnabled && sender.FedNowOnline && x.FedNowAvailable
+            var international = destination.CountryCode != sender.CountryCode;
+            if (international && !(sender.SwiftEnabled && destination.SwiftEnabled)) continue;
+            var rail = international ? PaymentRail.SwiftCbprPlus
+                : sender.FedNowEnabled && sender.FedNowSendEnabled && sender.FedNowOnline && destination.FedNowAvailable
                     ? PaymentRail.FedNow : PaymentRail.Fedwire;
-            return WireOption($"{x.CustomerName} · {x.BankName}", $"{x.AccountNumber} · recommended {rail}",
-                (nameof(CreateWireViewModel.ReceiverBankId), x.BankId.ToString()),
-                (nameof(CreateWireViewModel.Rail), Convert.ToInt32(rail).ToString()));
-        }).ToList();
+            var bankField = (nameof(CreateWireViewModel.ReceiverBankId), destination.Id.ToString());
+            var railField = (nameof(CreateWireViewModel.Rail), ((int)rail).ToString());
+            bankOptions.Add(WireOption(destination.Name, destination.Bic, bankField, railField));
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddRecipient(LabBeneficiary recipient, bool example)
+            {
+                if (destination.CountryCode != "US" && !CbprPlusProfile.IsValidIban(recipient.Account)) return;
+                if (!seen.Add(recipient.Account)) return;
+                var options = example ? beneficiaryOptions : priorOptions;
+                var source = example ? "Lab example" : "Prior wire · verify before reuse";
+                options.Add(WireOption($"{recipient.Name} · {destination.Name}", $"{recipient.Account} · {source}",
+                    bankField, (nameof(CreateWireViewModel.ReceiverName), recipient.Name),
+                    (nameof(CreateWireViewModel.BeneficiaryAccountNumber), recipient.Account), railField));
+            }
+            foreach (var sample in LabBeneficiary.Published(destination.Routing)) AddRecipient(sample, true);
+            foreach (var prior in history[destination.Id]) AddRecipient(prior, false);
+        }
+        beneficiaryOptions.AddRange(priorOptions);
         var accountOptions = accounts.Select(x => WireOption($"{x.CustomerName} · {x.AccountNumber}",
             $"{x.AvailableBalance:C} available", (nameof(CreateWireViewModel.FromAccountId), x.Id.ToString()))).ToList();
         var refs = new List<AchValueOption>
@@ -1145,9 +1170,9 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
             [nameof(CreateWireViewModel.TransferType)] = WireEnumChoices<WireTransferType>(nameof(CreateWireViewModel.TransferType), "Payment types", "Customer transfers use an account; institution transfers use master-account liquidity."),
             [nameof(CreateWireViewModel.Rail)] = WireEnumChoices<PaymentRail>(nameof(CreateWireViewModel.Rail), "Supported wire rails", "Fedwire and FedNow are domestic; SWIFT CBPR+ is international.", x => x is PaymentRail.Fedwire or PaymentRail.FedNow or PaymentRail.SwiftCbprPlus),
             [nameof(CreateWireViewModel.FromAccountId)] = WireChoice("Funded source accounts", "Only accounts owned by the active bank are accepted.", accountOptions),
-            [nameof(CreateWireViewModel.ReceiverBankId)] = WireChoice("Network participants", "Selecting a participant fills its bank and recommended rail; enter the beneficiary instructions separately.", beneficiaryOptions),
-            [nameof(CreateWireViewModel.ReceiverName)] = WireChoice("Network participants", "Enter the beneficiary name supplied with the payment instructions.", beneficiaryOptions),
-            [nameof(CreateWireViewModel.BeneficiaryAccountNumber)] = WireChoice("Network participants", "Enter the account or IBAN supplied by the beneficiary.", beneficiaryOptions),
+            [nameof(CreateWireViewModel.ReceiverBankId)] = WireChoice("Network participants", "Select a receiving institution.", bankOptions),
+            [nameof(CreateWireViewModel.ReceiverName)] = WireChoice("Beneficiaries", "Choose a lab example or a recent recipient of this bank to fill the bank, name and account.", beneficiaryOptions),
+            [nameof(CreateWireViewModel.BeneficiaryAccountNumber)] = WireChoice("Beneficiaries", "Choose a lab example or a recent recipient of this bank to fill the bank, name and account.", beneficiaryOptions),
             [nameof(CreateWireViewModel.Amount)] = WireChoice("Available source balances", "Customer transfers cannot exceed the selected account's available balance.",
                 accounts.Where(x => x.AvailableBalance > 0).Select(x => WireOption($"{Math.Min(10_000m, x.AvailableBalance):C} from {x.CustomerName}",
                     $"{x.AvailableBalance:C} available", (nameof(CreateWireViewModel.FromAccountId), x.Id.ToString()),
@@ -1205,7 +1230,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
     private static AchValueOption WireOption(string label, string? detail, params (string Field, string Value)[] values) =>
         new(label, detail, values.ToDictionary(x => x.Field, x => x.Value));
     private sealed record WireAccountChoice(Guid Id, string CustomerName, string AccountNumber, decimal AvailableBalance);
-    private sealed record WireDestinationChoice(Guid BankId, string BankName, string CustomerName, string AccountNumber,
+    private sealed record WireDestinationChoice(Guid Id, string Name, string Routing, string Bic,
         string CountryCode, bool FedNowAvailable, bool SwiftEnabled);
     private sealed record WorkflowDebtorChoice(Guid BankId, string BankName, string CustomerName, string AccountNumber,
         decimal AvailableBalance, bool FedNowAvailable);

@@ -14,6 +14,38 @@ namespace Banking.Domain.Tests;
 
 public sealed class WirePreviewTests
 {
+    [Fact]
+    public async Task Both_beneficiary_pickers_fill_the_complete_instruction_and_scope_prior_wires()
+    {
+        var (factory, bank, other, _) = await Seed();
+        await using var db = factory.CreateDbContext();
+        var receiver = await db.Banks.SingleAsync(x => x.Id == other.Id);
+        receiver.RoutingNumber = "103000648";
+        WireTransfer Previous(Guid owner, string name, string account) => new()
+        {
+            BankId = owner, SenderBankId = owner, ReceiverBankId = other.Id,
+            Direction = WireDirection.Outgoing, Status = WireStatus.Settled,
+            SenderName = "Sender", ReceiverName = name, BeneficiaryAccountNumber = account
+        };
+        db.WireTransfers.AddRange(Previous(bank.Id, "Recent", "001234"),
+            Previous(bank.Id, "Incorrect old name", "654321"), Previous(Guid.NewGuid(), "Private", "999000"));
+        await db.SaveChangesAsync();
+        var view = Assert.IsType<ViewResult>(await Controller(factory, bank.Id)
+            .Create(null, PaymentRail.Fedwire, null, default));
+        var model = Assert.IsType<CreateWireViewModel>(view.Model);
+        foreach (var field in new[] { "ReceiverName", "BeneficiaryAccountNumber" })
+        {
+            var options = model.Choices[field].Options;
+            var mary = Assert.Single(options, x => x.Values["BeneficiaryAccountNumber"] == "654321");
+            Assert.Equal("Mary Jones", mary.Values["ReceiverName"]);
+            Assert.Equal(other.Id.ToString(), mary.Values["ReceiverBankId"]);
+            Assert.Contains(options, x => x.Values["ReceiverName"] == "Recent"
+                && x.Values["BeneficiaryAccountNumber"] == "001234");
+            Assert.DoesNotContain(options, x => x.Values["ReceiverName"] == "Private");
+        }
+        Assert.DoesNotContain(model.Choices["ReceiverBankId"].Options, x => x.Values.ContainsKey("ReceiverName"));
+    }
+
     [Theory]
     [InlineData(PaymentRail.Fedwire, WireTransferType.CustomerCreditTransfer)]
     [InlineData(PaymentRail.FedNow, WireTransferType.CustomerCreditTransfer)]

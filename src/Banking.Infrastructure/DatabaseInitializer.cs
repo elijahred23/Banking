@@ -23,14 +23,10 @@ internal static class DatabaseInitializer
         }
         if (seed && !await db.Banks.AnyAsync(cancellationToken))
         {
-            var bankers = Bank("Bankers Bank", "101000019", "BANKERS", 50_000_000m,
-                ("John Smith", "123456", 125_000m));
-            var first = Bank("First Oklahoma Bank", "103000648", "FIRSTOK", 40_000_000m,
-                ("Mary Jones", "654321", 25_000m));
-            var community = Bank("Community National Bank", "111901234", "COMMUNITY", 25_000_000m,
-                ("Alice Carter", "445566", 80_000m));
-            var redRiver = Bank("Red River Bank", "111000753", "REDRIVER", 30_000_000m,
-                ("Robert Lee", "778899", 55_000m));
+            var bankers = Bank("Bankers Bank", "101000019", "BANKERS", 50_000_000m, 125_000m);
+            var first = Bank("First Oklahoma Bank", "103000648", "FIRSTOK", 40_000_000m, 25_000m);
+            var community = Bank("Community National Bank", "111901234", "COMMUNITY", 25_000_000m, 80_000m);
+            var redRiver = Bank("Red River Bank", "111000753", "REDRIVER", 30_000_000m, 55_000m);
             db.Banks.AddRange(bankers, first, community, redRiver);
             await db.SaveChangesAsync(cancellationToken);
         }
@@ -57,8 +53,7 @@ internal static class DatabaseInitializer
         foreach (var (name, routing, participant, bic, balance) in desired)
         {
             if (await db.Banks.AnyAsync(x => x.RoutingNumber == routing, token)) continue;
-            var bank = Bank(name, routing, participant, balance,
-                ($"Synthetic customer {participant[^1]}", $"{routing}01", 100_000m));
+            var bank = Bank(name, routing, participant, balance, 100_000m);
             bank.Bic = bic;
             db.Banks.Add(bank);
         }
@@ -72,12 +67,10 @@ internal static class DatabaseInitializer
         var banks = new List<Bank>();
         if (!existingBics.Contains("EUDMDEFFXXX"))
             banks.Add(InternationalBank("Euro Demo Bank", "000000001", "EURODEMO",
-                "EUDMDEFFXXX", "Frankfurt", "DE", "Anna Müller",
-                "DE89370400440532013000", 75_000m));
+                "EUDMDEFFXXX", "Frankfurt", "DE", 75_000m));
         if (!existingBics.Contains("BRDMGB2LXXX"))
             banks.Add(InternationalBank("Britannia Demo Bank", "000000002", "BRITDEMO",
-                "BRDMGB2LXXX", "London", "GB", "James Wilson",
-                "GB82WEST12345698765432", 60_000m));
+                "BRDMGB2LXXX", "London", "GB", 60_000m));
         if (!existingBics.Contains("BNYCUS33XXX"))
             banks.Add(new Bank
             {
@@ -123,18 +116,17 @@ internal static class DatabaseInitializer
     }
 
     private static Bank InternationalBank(string name, string routing, string participant,
-        string bic, string town, string country, string customerName, string iban, decimal balance) => new()
+        string bic, string town, string country, decimal balance) => new()
     {
         Name = name, RoutingNumber = routing, FedParticipantId = participant, Bic = bic,
         TownName = town, CountryCode = country, MasterAccountBalance = 0,
         FedNowEnabled = false, FedNowSendEnabled = false, FedNowReceiveEnabled = false,
         FedNowRequestForPaymentEnabled = false, FedNowOnline = false, SwiftEnabled = true,
-        Customers = [new Customer { Name = customerName,
-            Accounts = [new Account { AccountNumber = iban, Balance = balance }] }]
+        Customers = [SampleCustomer(routing, balance)]
     };
 
     private static Bank Bank(string name, string routing, string participant, decimal balance,
-        (string Name, string Account, decimal Balance) customer) => new()
+        decimal customerBalance) => new()
     {
         Name = name, RoutingNumber = routing, FedParticipantId = participant,
         Bic = participant switch
@@ -147,7 +139,13 @@ internal static class DatabaseInitializer
         TownName = participant == "FIRSTOK" ? "Oklahoma City" : "Tulsa",
         CountryCode = "US",
         MasterAccountBalance = balance,
-        Customers = [new Customer { Name = customer.Name,
-            Accounts = [new Account { AccountNumber = customer.Account, Balance = customer.Balance }] }]
+        Customers = [SampleCustomer(routing, customerBalance)]
     };
+
+    private static Customer SampleCustomer(string routing, decimal balance)
+    {
+        var sample = LabBeneficiary.Primary(routing) ?? throw new InvalidOperationException("Missing sample beneficiary.");
+        return new Customer { Name = sample.Name,
+            Accounts = [new Account { AccountNumber = sample.Account, Balance = balance }] };
+    }
 }
