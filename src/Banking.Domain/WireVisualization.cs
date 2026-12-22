@@ -52,7 +52,9 @@ public static class WireVisualizationPolicy
             new("delayed", "Delayed acceptance", [captured, reserved, delivered,
                 Step("Pending", "No final outcome yet. Investigate the same payment; delivery alone cannot justify posting.", "Pending business outcome", held: !institution)])
         };
-        if ((institution && sender.MasterAccountBalance < wire.Amount)
+        if ((institution && (wire.Rail == PaymentRail.Fedwire
+                ? !PaymentRiskPolicy.WithinFedwireLiquidity(sender, wire.Amount)
+                : sender.MasterAccountBalance < wire.Amount))
             || (!institution && (account is null || !AccountAvailabilityPolicy.CanDebit(account, wire.Amount))))
             branches.Add(new("funds", "Insufficient or ineligible funds", [captured,
                 Step("Stopped before transmission", "Current source funds or account eligibility prevent validation. No new hold or journal is created.", "Local funds validation")]));

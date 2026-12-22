@@ -540,3 +540,25 @@ Account transfer requests automatically use internal book settlement for affilia
 at the same issuer, with separate approval. Funding supports replenishment to minimum
 or target and a calculation preview. See [the platform guide](docs/correspondent-platform.md)
 for accounting controls, routing, verification, and remaining roadmap work.
+
+### Master account and Fedwire operations
+
+Sign in as Operations and open **Operations → Master account & Fedwire settlement**.
+The directory lists public US routing data. Cash, limits, statements, wire inquiry
+and journal evidence follow the active bank. Settings are audited lab controls.
+
+- In **Manage credit and calendar**, set daylight capacity. Only Fedwire can use
+  this limit. Negative cash draws the line. A credit reduces the draw. A projected
+  closing gap indicates funding needed if the outgoing queue clears without inflows.
+  The lab does not automatically borrow funds, charge fees or force repayment.
+- Optional calendar enforcement uses the shared simulation clock, Eastern time,
+  core customer and bank cutoffs and the lab holiday list. It defaults to advisory.
+  See the [Fedwire schedule](https://www.frbservices.org/resources/financial-services/wires/fedwire-funds-service-national-settlement-service-operating-hours/).
+- Compare a wire's correlation ID in the inquiry with its UTC statement entry.
+  The Fed deposit liability is debited for an outgoing wire. The bank credits its
+  settlement asset when it books the confirmation. A missing posting during delayed
+  delivery can resolve when the web outbox dispatcher and MessageManager catch up.
+  Check the queues and re-run the report before taking action.
+- Statements are live reports from the new journal onward, including interbank
+  returns and external Treasury receipts. Earlier wires can have a decision without
+  a journal. Reserve and bank records share SQL Server in this simulator.

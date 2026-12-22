@@ -194,3 +194,10 @@ create and approve a replacement instead of editing approved authority.
 External funding obligations with unknown settlement, per-rail service permissions,
 portfolio credit limits, and automatic Fed funds borrowing are future extensions.
 Do not represent these book funding rules as external settlement or lending authority.
+
+### Simulated reserve accounting
+
+Apply 202612220216_reserve.sql or start the upgraded web host before restarting workers.
+ReserveJournals records paired interbank movements from deployment onward. No historical
+postings are fabricated. ReserveMandates records Operations changes to the Fedwire
+daylight limit and optional shared-clock teaching window. Statements use UTC posting time.

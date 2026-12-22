@@ -76,6 +76,7 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
                 origin.HeldBalance = Math.Max(0, origin.HeldBalance - entry.Amount);
                 origin.Balance -= entry.Amount;
                 originBank.MasterAccountBalance -= entry.Amount;
+                BalanceReceipts.Treasury(db, entry.Id, originBank, -entry.Amount);
                 AddEftpsJournal(db, entry, origin);
                 entry.Status = AchEntryStatus.Posted;
                 continue;
@@ -93,8 +94,7 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
                 receiverBank.MasterAccountBalance += entry.Amount;
                 BalanceReceipts.Customer(db, entry.OriginatingBankId, entry.Id, PaymentRail.Ach, origin, -entry.Amount);
                 BalanceReceipts.Customer(db, receiver.Customer.BankId, entry.Id, PaymentRail.Ach, receiver, entry.Amount);
-                BalanceReceipts.Bank(db, entry.Id, PaymentRail.Ach, originBank, -entry.Amount);
-                BalanceReceipts.Bank(db, entry.Id, PaymentRail.Ach, receiverBank, entry.Amount);
+                BalanceReceipts.Interbank(db, entry.Id, PaymentRail.Ach, originBank, receiverBank, entry.Amount);
                 AddAchCreditJournal(db, entry, origin, receiver);
             }
             else
@@ -105,8 +105,7 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
                 originBank.MasterAccountBalance += entry.Amount;
                 BalanceReceipts.Customer(db, entry.OriginatingBankId, entry.Id, PaymentRail.Ach, origin, entry.Amount);
                 BalanceReceipts.Customer(db, receiver.Customer.BankId, entry.Id, PaymentRail.Ach, receiver, -entry.Amount);
-                BalanceReceipts.Bank(db, entry.Id, PaymentRail.Ach, originBank, entry.Amount);
-                BalanceReceipts.Bank(db, entry.Id, PaymentRail.Ach, receiverBank, -entry.Amount);
+                BalanceReceipts.Interbank(db, entry.Id, PaymentRail.Ach, receiverBank, originBank, entry.Amount);
                 AddAchDebitJournal(db, entry, origin, receiver);
             }
             entry.Status = AchEntryStatus.Posted;
@@ -269,7 +268,7 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
             throw new InvalidOperationException("Status does not match the original payment.");
         if (wire is null || wire.IsoMessages.Any(x => x.MessageType == "pacs.002"
             && x.XmlPayload == message.XmlPayload)) return;
-        if (wire.Status is WireStatus.Settled or WireStatus.Rejected) return;
+        if (wire.Status is WireStatus.Settled or WireStatus.Rejected or WireStatus.Returned or WireStatus.Completed) return;
         if (wire.Rail == PaymentRail.Fedwire && message.StatusCode is "ACSC" or "RJCT"
             && !await db.FedSettlements.AnyAsync(x => x.CorrelationId == wire.CorrelationId
                 && x.StatusCode == message.StatusCode, token))
@@ -535,6 +534,7 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
         {
             origin.Balance += entry.Amount;
             originBank.MasterAccountBalance += entry.Amount;
+            BalanceReceipts.Treasury(db, entry.Id, originBank, entry.Amount);
             AddEftpsReturnJournal(db, entry, origin);
             return;
         }
@@ -551,8 +551,7 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
             receiverBank.MasterAccountBalance -= entry.Amount;
             BalanceReceipts.Customer(db, entry.OriginatingBankId, entry.Id, PaymentRail.Ach, origin, entry.Amount, "Return");
             BalanceReceipts.Customer(db, receiver.Customer.BankId, entry.Id, PaymentRail.Ach, receiver, -entry.Amount, "Return");
-            BalanceReceipts.Bank(db, entry.Id, PaymentRail.Ach, originBank, entry.Amount, "Return");
-            BalanceReceipts.Bank(db, entry.Id, PaymentRail.Ach, receiverBank, -entry.Amount, "Return");
+            BalanceReceipts.Interbank(db, entry.Id, PaymentRail.Ach, receiverBank, originBank, entry.Amount, "Return");
             AddAchCreditReturnJournal(db, entry, origin, receiver);
         }
         else
@@ -563,8 +562,7 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
             originBank.MasterAccountBalance -= entry.Amount;
             BalanceReceipts.Customer(db, entry.OriginatingBankId, entry.Id, PaymentRail.Ach, origin, -entry.Amount, "Return");
             BalanceReceipts.Customer(db, receiver.Customer.BankId, entry.Id, PaymentRail.Ach, receiver, entry.Amount, "Return");
-            BalanceReceipts.Bank(db, entry.Id, PaymentRail.Ach, originBank, -entry.Amount, "Return");
-            BalanceReceipts.Bank(db, entry.Id, PaymentRail.Ach, receiverBank, entry.Amount, "Return");
+            BalanceReceipts.Interbank(db, entry.Id, PaymentRail.Ach, originBank, receiverBank, entry.Amount, "Return");
             AddAchDebitReturnJournal(db, entry, origin, receiver);
         }
     }

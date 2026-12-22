@@ -38,30 +38,36 @@ public sealed class FedwireSettlementService(IDbContextFactory<BankingDbContext>
                 var imad = $"{DateTime.UtcNow:yyyyMMdd}{sender.FedParticipantId[..Math.Min(6, sender.FedParticipantId.Length)]}{sequence}";
                 var omad = $"{DateTime.UtcNow:yyyyMMdd}FED{Random.Shared.Next(100000, 999999)}";
                 var validXml = iso.Validate(payment.XmlPayload).IsValid;
-                var accepted = FedwirePaymentDecision.IsAccepted(validXml, sender, receiver, payment.Amount, payment.Scenario);
+                var enforce = await db.ReserveMandates.Where(x => x.BankId == sender.Id)
+                    .OrderByDescending(x => x.CreatedUtc).Select(x => x.EnforceWindow).FirstOrDefaultAsync(token);
+                var open = !enforce || FedwireOperatingPolicy.IsTeachingWindow(
+                    await db.SimulationStates.Where(x => x.Name == "default").Select(x => x.CurrentUtc).SingleAsync(token),
+                    instruction.TransferType);
+                var accepted = open && FedwirePaymentDecision.IsAccepted(validXml, sender, receiver, payment.Amount, payment.Scenario);
                 if (accepted)
                 {
                     sender.MasterAccountBalance -= payment.Amount;
                     receiver.MasterAccountBalance += payment.Amount;
-                    BalanceReceipts.Bank(db, payment.CorrelationId, payment.Rail, sender, -payment.Amount);
-                    BalanceReceipts.Bank(db, payment.CorrelationId, payment.Rail, receiver, payment.Amount);
+                    BalanceReceipts.Interbank(db, payment.CorrelationId, payment.Rail, sender, receiver, payment.Amount);
                 }
                 settlement = new FedSettlement
                 {
                     CorrelationId = payment.CorrelationId, Imad = imad, Omad = omad,
                     StatusCode = accepted ? "ACSC" : "RJCT"
                 };
+                var reason = accepted ? "AcceptedSettlementCompleted"
+                    : !open ? "Outside the simulated Fedwire window"
+                    : !validXml ? "Invalid payment XML"
+                    : !PaymentRiskPolicy.WithinFedwireLiquidity(sender, payment.Amount) ? "Insufficient daylight capacity"
+                    : "Simulated network rejection";
                 var status = payment with { Kind = FedMessageKind.Status,
                     XmlPayload = iso.CreatePacs002(payment.CorrelationId, settlement.StatusCode,
-                        accepted ? "AcceptedSettlementCompleted" : "Simulated network rejection", imad,
+                        reason, imad,
                         payment.XmlPayload.Contains("pacs.009.001.08", StringComparison.Ordinal)
                             ? "pacs.009.001.08" : "pacs.008.001.08"),
                     Imad = imad, Omad = omad, StatusCode = settlement.StatusCode };
-                db.OutboxMessages.Add(Outbox.Message(Queues.FedInbound, status, sender.Id));
-                if (accepted)
-                    db.OutboxMessages.Add(Outbox.Message(Queues.FedInbound, payment with {
-                        Kind = FedMessageKind.Payment, Imad = imad, Omad = omad,
-                        StatusCode = settlement.StatusCode }, receiver.Id));
+                foreach (var item in FedwireDelivery.Results(payment, status, iso))
+                    db.OutboxMessages.Add(item);
                 db.FedSettlements.Add(settlement);
                 await db.SaveChangesAsync(token);
             }

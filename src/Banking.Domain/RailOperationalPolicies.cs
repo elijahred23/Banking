@@ -42,9 +42,26 @@ public static class CheckAvailabilityPolicy
 
 public static class FedwireOperatingPolicy
 {
-    public static bool IsTeachingWindow(DateTimeOffset now) =>
-        AchBusinessCalendar.IsBankingDay(DateOnly.FromDateTime(now.UtcDateTime))
-        && TimeOnly.FromDateTime(now.UtcDateTime) < new TimeOnly(23, 59);
+    private static readonly TimeZoneInfo Eastern = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+
+    public static DateTimeOffset Local(DateTimeOffset now) => TimeZoneInfo.ConvertTime(now, Eastern);
+
+    public static DateOnly BusinessDate(DateTimeOffset now)
+    {
+        var local = Local(now);
+        return DateOnly.FromDateTime(local.DateTime).AddDays(local.Hour >= 21 ? 1 : 0);
+    }
+
+    // Core online transfers only. No extensions or special accounts in the lab.
+    public static bool IsTeachingWindow(DateTimeOffset now,
+        WireTransferType type = WireTransferType.CustomerCreditTransfer)
+    {
+        var time = TimeOnly.FromDateTime(Local(now).DateTime);
+        var cutoff = type == WireTransferType.FinancialInstitutionCreditTransfer
+            ? new TimeOnly(19, 0) : new TimeOnly(18, 45);
+        return AchBusinessCalendar.IsBankingDay(BusinessDate(now))
+            && (time >= new TimeOnly(21, 0) || time < cutoff);
+    }
 }
 
 public sealed record FedNowTimeoutDecision(bool TimedOut, string NextAction);

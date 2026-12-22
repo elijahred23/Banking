@@ -73,6 +73,9 @@ public sealed class BankingDbContext(DbContextOptions<BankingDbContext> options)
     public DbSet<SimulationState> SimulationStates => Set<SimulationState>();
     public DbSet<OperationsCase> OperationsCases => Set<OperationsCase>();
 
+    public DbSet<ReserveJournal> ReserveJournals => Set<ReserveJournal>();
+    public DbSet<ReserveMandate> ReserveMandates => Set<ReserveMandate>();
+
     private void ValidateImmutableRecords()
     {
         ChangeTracker.DetectChanges();
@@ -80,8 +83,8 @@ public sealed class BankingDbContext(DbContextOptions<BankingDbContext> options)
             .Where(x => x.State == EntityState.Added).Select(x => x.Entity).GroupBy(x => x.JournalId))
             CorrespondentPositionPolicy.RequireJournal(journal.ToList());
         if (ChangeTracker.Entries().Any(x => x.State is EntityState.Modified or EntityState.Deleted
-            && x.Entity is AccountStatement or AccountStatementEntry or CorrespondentLedgerEntry or CorrespondentAuthorizationEvent or CorrespondentFundingRun))
-            throw new InvalidOperationException("Statement snapshots and posted correspondent journals are immutable; publish a correction or append a new posting.");
+            && x.Entity is ReserveJournal or ReserveMandate or AccountStatement or AccountStatementEntry or CorrespondentLedgerEntry or CorrespondentAuthorizationEvent or CorrespondentFundingRun))
+            throw new InvalidOperationException("Reserve records, statement snapshots and posted correspondent journals are immutable; publish a correction or append a new posting.");
     }
     public override int SaveChanges() { ValidateImmutableRecords(); return base.SaveChanges(); }
     public override int SaveChanges(bool acceptAllChangesOnSuccess) { ValidateImmutableRecords(); return base.SaveChanges(acceptAllChangesOnSuccess); }
@@ -93,6 +96,22 @@ public sealed class BankingDbContext(DbContextOptions<BankingDbContext> options)
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        var reserve = modelBuilder.Entity<ReserveJournal>();
+        reserve.ToTable(t => t.HasCheckConstraint("CK_ReserveJournal", "Amount > 0 AND DebitBankId <> CreditBankId"));
+        reserve.Property(x => x.Rail).HasConversion<string>().HasMaxLength(24);
+        reserve.Property(x => x.Amount).HasPrecision(19, 4);
+        reserve.Property(x => x.DebitClosing).HasPrecision(19, 4);
+        reserve.Property(x => x.CreditClosing).HasPrecision(19, 4);
+        reserve.HasIndex(x => new { x.PaymentKey, x.Rail, x.Movement }).IsUnique();
+        reserve.HasIndex(x => new { x.DebitBankId, x.PostedUtc });
+        reserve.HasIndex(x => new { x.CreditBankId, x.PostedUtc });
+        reserve.HasOne<Bank>().WithMany().HasForeignKey(x => x.DebitBankId).OnDelete(DeleteBehavior.Restrict);
+        reserve.HasOne<Bank>().WithMany().HasForeignKey(x => x.CreditBankId).OnDelete(DeleteBehavior.Restrict);
+        var mandate = modelBuilder.Entity<ReserveMandate>();
+        mandate.HasIndex(x => new { x.BankId, x.CreatedUtc });
+        mandate.Property(x => x.PreviousLimit).HasPrecision(19, 4);
+        mandate.Property(x => x.CreditLimit).HasPrecision(19, 4);
+        mandate.HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId).OnDelete(DeleteBehavior.Restrict);
         FedFundsModelConfiguration.Configure(modelBuilder);
         StatementModelConfiguration.Configure(modelBuilder);
         CorrespondentPlatformConfiguration.Configure(modelBuilder);
@@ -109,7 +128,7 @@ public sealed class BankingDbContext(DbContextOptions<BankingDbContext> options)
         modelBuilder.Entity<BankReportRun>().HasIndex(x => x.TaskId).IsUnique().HasFilter("[CompletedAt] IS NULL");
         modelBuilder.Entity<BankReportRun>().HasIndex(x => new { x.BankId, x.RequestedAt });
         modelBuilder.Entity<BankReportRun>().HasIndex(x => new { x.Status, x.LeaseUntil, x.RequestedAt });
-        modelBuilder.Entity<Bank>().Property(x => x.MasterAccountBalance).HasPrecision(19, 4);
+        modelBuilder.Entity<Bank>().Property(x => x.MasterAccountBalance).HasPrecision(19, 4).IsConcurrencyToken();
         modelBuilder.Entity<Bank>().Property(x => x.FedwireCreditLimit).HasPrecision(19, 4);
         modelBuilder.Entity<Bank>().Property(x => x.AchExposureLimit).HasPrecision(19, 4);
         modelBuilder.Entity<Account>().Property(x => x.Balance).HasPrecision(19, 4);

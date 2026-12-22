@@ -1,0 +1,111 @@
+@model ReserveDashboard
+@{
+    ViewData["Title"] = "Master account";
+    var p = Model.Position;
+    var today = FedwireOperatingPolicy.BusinessDate(Model.Clock);
+    var customerOpen = FedwireOperatingPolicy.IsTeachingWindow(Model.Clock);
+    var bankOpen = FedwireOperatingPolicy.IsTeachingWindow(Model.Clock, WireTransferType.FinancialInstitutionCreditTransfer);
+    var names = Model.Directory.ToDictionary(x => x.Id, x => x.Name);
+    string Money(decimal? amount) => amount?.ToString("#,##0.00##;(#,##0.00##);0.00") ?? "—";
+}
+<div class="eyebrow">SIMULATED FEDERAL RESERVE · USD</div>
+<h1>Master account</h1>
+<p>@Model.Name · <a asp-controller="Operations" asp-action="Index">Operations</a> ·
+<a href="#statement">Statement &amp; reconciliation</a> · <a href="#inquiry">Settlement inquiry</a> · <a href="#directory">Participants</a></p>
+@if (TempData["ReserveNotice"] is string notice) { <p role="status" class="alert alert-info">@notice</p> }
+<section class="surface p-4 mb-4">
+<h2 class="h4">Intraday liquidity</h2>
+<dl class="row">
+@foreach (var (label, amount) in new[] { ("Master balance", p.Cash), ("Daylight limit", p.Limit), ("Drawn", p.Drawn),
+    ("Unused credit", p.Unused), ("Available to send", p.Capacity), ("Unsettled outgoing", p.Demand),
+    ("Funding gap now", p.FundingGap), ("Projected gap at close", p.ClosingGap) })
+{
+    <div class="col-6 col-lg-3"><dt>@label</dt><dd class="fs-5">@Money(amount)</dd></div>
+}
+</dl>
+@if (p.Limit > 0) {
+    <label for="draw">Daylight utilization @((p.Drawn / p.Limit).ToString("P1"))</label>
+    <progress id="draw" value="@p.Drawn" max="@p.Limit"></progress>
+}
+@if (p.FundingGap > 0 || p.ClosingGap > 0) {
+    <p class="alert alert-warning">Review treasury funding. Cover @Money(p.FundingGap) to send the queue and @Money(p.ClosingGap) in total to finish without an overdraft.</p>
+}
+<p>Projection assumes all approved outgoing Fedwire items settle with no new receipts. Credit adds capacity, never cash. Incoming funds repay an overdraft automatically.</p>
+<h3 class="h5">Operating calendar · @(Model.Enforced ? "Enforced" : "Advisory")</h3>
+<p>Lab clock @FedwireOperatingPolicy.Local(Model.Clock).ToString("yyyy-MM-dd HH:mm") ET · Core transfers open at 9 pm ET the evening before each banking day.
+Customer wires close at 6:45 pm (@(customerOpen ? "open" : "closed")) and bank wires at 7 pm (@(bankOpen ? "open" : "closed")).
+The lab uses a simplified holiday calendar without extensions.
+<a href="https://www.frbservices.org/resources/financial-services/wires/fedwire-funds-service-national-settlement-service-operating-hours/">Fedwire operating hours</a></p>
+<ul class="list-inline">
+@for (var i = 0; i < 7; i++) {
+    var date = today.AddDays(i);
+    <li class="list-inline-item me-3">@date.ToString("ddd MMM d") · @(AchBusinessCalendar.IsBankingDay(date) ? "Open" : "Closed")</li>
+}
+</ul>
+<details><summary>Manage credit and calendar</summary>
+<form asp-action="Configure" method="post" class="my-3">
+<label for="limit">Daylight limit (USD)</label>
+<input id="limit" name="limit" type="number" min="@p.Drawn" step="0.0001" value="@p.Limit" required />
+<label><input type="checkbox" name="enforceWindow" value="true" checked="@Model.Enforced" /> Reject new outgoing Fedwire instructions outside simulated hours</label>
+<button class="btn btn-primary">Save settings</button>
+</form>
+<h4 class="h6">Latest changes</h4>
+@foreach (var c in Model.Changes) {
+<p>@c.CreatedUtc.ToString("u") · @c.Actor · @Money(c.PreviousLimit) → @Money(c.CreditLimit) · @(c.EnforceWindow ? "Enforced" : "Advisory")</p>
+}
+</details>
+</section>
+<section class="surface p-4 mb-4" id="statement">
+<h2 class="h4">Account statement &amp; reconciliation</h2>
+<form method="get" asp-fragment="statement" class="d-print-none mb-3">
+<label for="day">Posting date (UTC)</label>
+<input id="day" name="day" type="date" value="@Model.Day.ToString("yyyy-MM-dd")" required />
+<button class="btn btn-outline-primary">Run report</button>
+</form>
+<p>@Model.Day.ToString("D") · Opening @Money(Model.Opening) · Debits @Money(Model.Debits) · Credits @Money(Model.Credits) · Closing <strong>@Money(Model.Closing)</strong></p>
+<p>Live balance less latest journal close <strong>@Money(Model.LatestClosing.HasValue ? p.Cash - Model.LatestClosing : null)</strong> ·
+@Model.Lines.Count(x => x.Result != "Matched" && x.Result != "Receipt matched") items to review</p>
+<p>Each journal debits one participant deposit and credits another equally. Only your side is shown. External Treasury entries show the ACH receipt ID. All rails check balance receipts. Fedwire also checks the final decision and bank ledger, which can lag delivery. Coverage starts with the first new posting.</p>
+<div class="table-responsive">
+<table class="table"><caption>Master account ledger · UTC · parentheses indicate negative values</caption>
+<thead><tr><th>Time / rail</th><th>Journal / payment</th><th>Other participant</th><th>Debit</th><th>Credit</th><th>Balance</th><th>Reconciliation</th></tr></thead>
+<tbody>
+@foreach (var row in Model.Lines) {
+<tr><td>@row.Time.ToString("HH:mm:ss")<br />@row.Rail @row.Movement</td>
+<td><small>@row.Journal</small><br />
+@if (row.Rail == PaymentRail.Fedwire) { <a asp-route-search="@row.Key" asp-route-day="@Model.Day.ToString("yyyy-MM-dd")" asp-fragment="inquiry">@row.Key</a> }
+else { @row.Key }</td>
+<td>@(row.Counterparty == Guid.Empty ? "US Treasury (external)" : names.GetValueOrDefault(row.Counterparty, "Other bank"))</td>
+<td>@Money(row.Delta < 0 ? -row.Delta : null)</td><td>@Money(row.Delta > 0 ? row.Delta : null)</td>
+<td>@Money(row.Closing)</td><td>@row.Result</td></tr>
+}
+</tbody></table></div>
+@if (Model.Lines.Count == 0) { <p>No journal entries for this day.</p> }
+</section>
+<section class="surface p-4 mb-4" id="inquiry">
+<h2 class="h4">Fedwire settlement inquiry</h2>
+<form method="get" asp-fragment="inquiry">
+<label for="search">Correlation ID, IMAD or OMAD</label>
+<input id="search" name="search" value="@Model.Search" />
+<button class="btn btn-outline-primary">Find wire</button> <a asp-action="Index" asp-fragment="inquiry">Clear</a>
+</form>
+<div class="table-responsive"><table class="table"><caption>Up to 100 latest matching bank instructions across all dates</caption>
+<thead><tr><th>Wire</th><th>Amount</th><th>Bank status</th><th>Fed decision</th><th>Journal</th><th>IMAD / OMAD</th></tr></thead>
+<tbody>
+@foreach (var w in Model.Wires) {
+<tr><td>@w.Direction<br /><a asp-controller="Wires" asp-action="Details" asp-route-id="@w.Id">@w.Key</a></td>
+<td>@Money(w.Amount)</td><td>@w.State</td><td>@w.Decision</td>
+<td>@(w.Posted ? "Posted" : w.Decision == "ACSC" ? "Missing or historical" : "—")</td><td>@w.Imad<br />@w.Omad</td></tr>
+}
+</tbody></table></div>
+@if (Model.Wires.Count == 0) { <p>No matching wires.</p> }
+</section>
+<section class="surface p-4" id="directory">
+<h2 class="h4">Fedwire participant directory</h2>
+<div class="table-responsive"><table class="table"><thead><tr><th>US participant</th><th>Routing number</th><th>Fed ID</th></tr></thead>
+<tbody>
+@foreach (var b in Model.Directory) {
+<tr><td>@b.Name</td><td>@b.Routing</td><td>@b.Participant</td></tr>
+}
+</tbody></table></div>
+</section>

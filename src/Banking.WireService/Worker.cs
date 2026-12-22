@@ -75,7 +75,9 @@ public sealed class Worker(
         var rejection = wire.Amount <= 0 ? "Amount must be positive."
             : institutionTransfer && wire.Rail == PaymentRail.SwiftCbprPlus
                 ? "pacs.009 is supported over Fedwire and FedNow only."
-            : institutionTransfer && sender.MasterAccountBalance < wire.Amount
+            : institutionTransfer && (wire.Rail == PaymentRail.Fedwire
+                ? !PaymentRiskPolicy.WithinFedwireLiquidity(sender, wire.Amount)
+                : sender.MasterAccountBalance < wire.Amount)
                 ? "Insufficient master-account liquidity."
             : !institutionTransfer && account is null ? "Originating account was not found."
             : null;

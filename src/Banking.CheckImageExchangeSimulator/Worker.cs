@@ -90,6 +90,7 @@ public sealed class Worker(IMessageBus bus, IDbContextFactory<BankingDbContext> 
         AccountAvailabilityPolicy.AcceptProvisionalCredit(deposit.DepositingAccount, deposit.Amount);
         payingBank.MasterAccountBalance -= deposit.Amount;
         depositoryBank.MasterAccountBalance += deposit.Amount;
+        BalanceReceipts.Interbank(db, deposit.Id, PaymentRail.Check, payingBank, depositoryBank, deposit.Amount);
         deposit.Status = CheckDepositStatus.Settled;
         deposit.Events.Add(Event("Settled",
             "Paying account debited and depositor account credited through simulated check clearing."));

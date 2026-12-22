@@ -23,4 +23,5 @@
   <ItemGroup><EmbeddedResource Include="../../database/tables/050_FedFunds.sql" LogicalName="FedFunds.sql" /></ItemGroup>
   <ItemGroup><EmbeddedResource Include="../../database/tables/051_AccountStatements.sql" LogicalName="AccountStatements.sql" /></ItemGroup>
 <ItemGroup><EmbeddedResource Include="../../database/tables/052_CorrespondentPlatform.sql" LogicalName="CorrespondentPlatform.sql" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="../../database/tables/053_Reserve.sql" LogicalName="Reserve.sql" /></ItemGroup>
 </Project>

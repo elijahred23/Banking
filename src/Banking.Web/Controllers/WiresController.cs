@@ -891,8 +891,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
         }
         if (wire.Rail != PaymentRail.SwiftCbprPlus)
         {
-            BalanceReceipts.Bank(db, wire.CorrelationId, wire.Rail, sender, wire.Amount, "Return");
-            BalanceReceipts.Bank(db, wire.CorrelationId, wire.Rail, receiver, -wire.Amount, "Return");
+            BalanceReceipts.Interbank(db, wire.CorrelationId, wire.Rail, receiver, sender, wire.Amount, "Return");
         }
         wireCase.Status = WireCaseStatus.ReturnCompleted;
         wireCase.Resolution = "The receiving institution accepted the request and returned the full payment amount.";

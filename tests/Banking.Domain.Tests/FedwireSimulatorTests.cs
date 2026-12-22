@@ -33,10 +33,10 @@ public sealed class FedwireSimulatorTests
     [InlineData(ProcessingScenario.DuplicateDelivery, "ACSC", "Status:ACSC,Payment:ACSC,Status:ACSC,Payment:ACSC")]
     [InlineData(ProcessingScenario.OutOfOrderDelivery, "ACSC", "Status:ACSC,Payment:ACSC,Status:PDNG")]
     [InlineData(ProcessingScenario.PendingThenAccepted, "ACSC", "Status:PDNG,Status:ACSC,Payment:ACSC")]
-    [InlineData(ProcessingScenario.DroppedDelivery, "ACSC", "Status:PDNG,Status:ACSC,Payment:ACSC")]
+    [InlineData(ProcessingScenario.DroppedDelivery, "ACSC", "Status:ACSC,Payment:ACSC")]
     [InlineData(ProcessingScenario.DuplicateDelivery, "RJCT", "Status:RJCT")]
     [InlineData(ProcessingScenario.OutOfOrderDelivery, "RJCT", "Status:RJCT")]
-    [InlineData(ProcessingScenario.PendingThenAccepted, "RJCT", "Status:RJCT")]
+    [InlineData(ProcessingScenario.PendingThenAccepted, "RJCT", "Status:PDNG,Status:RJCT")]
     public async Task Delivery_scenarios_preserve_status_order_and_only_deliver_accepted_payments(
         ProcessingScenario scenario, string status, string expected)
     {
@@ -45,8 +45,14 @@ public sealed class FedwireSimulatorTests
         var bus = new RecordingBus();
         await Processor(settlement, bus).ProcessAsync(payment, default);
         Assert.Equal(1, settlement.Calls);
-        Assert.Equal(expected, string.Join(',', bus.Messages.Select(x => $"{x.Kind}:{x.StatusCode}")));
-        Assert.All(bus.Messages, message =>
+        Assert.All(bus.Messages, x => Assert.Equal("PDNG", x.StatusCode));
+        var final = payment with { Kind = FedMessageKind.Status, StatusCode = status, Imad = "IMAD", Omad = "OMAD" };
+        var items = FedwireDelivery.Results(payment, final, new IsoMessageService()).ToList();
+        if (scenario == ProcessingScenario.DroppedDelivery)
+            Assert.All(items, x => Assert.NotNull(x.NextAttemptDate));
+        var queued = items.Select(x => System.Text.Json.JsonSerializer.Deserialize<FedEnvelope>(x.Payload)!);
+        Assert.Equal(expected, string.Join(',', bus.Messages.Concat(queued).Select(x => $"{x.Kind}:{x.StatusCode}")));
+        Assert.All(queued, message =>
         {
             Assert.Equal(payment.CorrelationId, message.CorrelationId);
             Assert.Equal("IMAD", message.Imad);
@@ -72,7 +78,7 @@ public sealed class FedwireSimulatorTests
     {
         var bus = new RecordingBus();
         await Processor(new StubSettlement("ACSC"), bus).ProcessAsync(
-            Payment() with { XmlPayload = "pacs.009.001.08" }, default);
+            Payment(ProcessingScenario.PendingThenAccepted) with { XmlPayload = "pacs.009.001.08" }, default);
         Assert.Contains("<OrgnlMsgNmId>pacs.009.001.08</OrgnlMsgNmId>", bus.Messages[0].XmlPayload);
     }
 
@@ -133,6 +139,11 @@ public sealed class FedwireSimulatorTests
             Assert.Equal(75m, (await verification.Banks.FindAsync(sender.Id))!.MasterAccountBalance);
             Assert.Equal(75m, (await verification.Banks.FindAsync(receiver.Id))!.MasterAccountBalance);
             Assert.Single(await verification.FedSettlements.ToListAsync());
+            var journal = Assert.Single(await verification.ReserveJournals.ToListAsync());
+            Assert.Equal(sender.Id, journal.DebitBankId);
+            Assert.Equal(receiver.Id, journal.CreditBankId);
+            Assert.Equal(25m, journal.Amount);
+            Assert.Equal(2, await verification.OutboxMessages.CountAsync());
             var receipts = await verification.BalanceReceipts.ToListAsync();
             Assert.Equal(2, receipts.Count);
             Assert.Equal(0m, receipts.Sum(x => x.Delta));
@@ -150,12 +161,75 @@ public sealed class FedwireSimulatorTests
             Assert.All(await verification.Banks.AsNoTracking().Select(x => x.MasterAccountBalance).ToListAsync(),
                 balance => Assert.Equal(75m, balance));
             Assert.Equal(2, await verification.BalanceReceipts.CountAsync());
+            Assert.Equal(1, await verification.ReserveJournals.CountAsync());
+            Assert.Equal(3, await verification.OutboxMessages.CountAsync());
+
+            await using var controls = await factory.CreateDbContextAsync();
+            var participant = await controls.Banks.SingleAsync(x => x.Id == sender.Id);
+            participant.FedwireCreditLimit = 10;
+            controls.ReserveMandates.Add(new ReserveMandate
+            {
+                BankId = sender.Id, CreditLimit = 10, Actor = "Test operator", EnforceWindow = true
+            });
+            var clock = await controls.SimulationStates.SingleAsync(x => x.Name == "default");
+            async Task<string> Attempt(string utc, decimal amount)
+            {
+                clock.CurrentUtc = DateTimeOffset.Parse(utc);
+                var next = new WireTransfer
+                {
+                    BankId = sender.Id, SenderBankId = sender.Id, ReceiverBankId = receiver.Id,
+                    Amount = amount, SenderName = "Sender", ReceiverName = "Receiver",
+                    BeneficiaryAccountNumber = "654321"
+                };
+                controls.WireTransfers.Add(next);
+                await controls.SaveChangesAsync();
+                return (await service.SettleAsync(payment with
+                {
+                    WireId = next.Id, CorrelationId = next.CorrelationId, Amount = amount,
+                    XmlPayload = iso.CreatePacs008(next, sender, receiver, "123456", "654321")
+                }, default)).StatusCode;
+            }
+            Assert.Equal("RJCT", await Attempt("2026-12-21T23:46:00Z", 85));
+            Assert.Equal("RJCT", await Attempt("2026-12-22T14:00:00Z", 85.01m));
+            Assert.Equal("ACSC", await Attempt("2026-12-22T14:01:00Z", 85));
+            Assert.Equal("RJCT", await Attempt("2026-12-22T14:02:00Z", 1));
+            Assert.Equal(-10m, await controls.Banks.Where(x => x.Id == sender.Id)
+                .Select(x => x.MasterAccountBalance).SingleAsync());
+            Assert.Equal(2, await controls.ReserveJournals.CountAsync());
         }
         finally
         {
             await using var cleanup = await factory.CreateDbContextAsync();
             await cleanup.Database.EnsureDeletedAsync();
         }
+    }
+
+    [Fact]
+    public void Daylight_credit_covers_queue_but_must_be_repaid_at_close()
+    {
+        var position = new ReservePosition(-30, 100, 85);
+        Assert.Equal(30m, position.Drawn);
+        Assert.Equal(70m, position.Unused);
+        Assert.Equal(70m, position.Capacity);
+        Assert.Equal(15m, position.FundingGap);
+        Assert.Equal(115m, position.ClosingGap);
+        Assert.False(position.CanSetLimit(29));
+        Assert.True(position.CanSetLimit(30));
+        Assert.False(position.CanSetLimit(30.00001m));
+    }
+
+    [Theory]
+    [InlineData("2026-12-21T01:59:00Z", false, false)]
+    [InlineData("2026-12-21T02:00:00Z", true, true)]
+    [InlineData("2026-12-21T23:45:00Z", false, true)]
+    [InlineData("2026-12-22T00:00:00Z", false, false)]
+    [InlineData("2026-07-13T22:45:00Z", false, true)]
+    [InlineData("2026-12-25T02:00:00Z", false, false)]
+    public void Core_windows_use_eastern_business_day(string instant, bool customer, bool bank)
+    {
+        var now = DateTimeOffset.Parse(instant);
+        Assert.Equal(customer, FedwireOperatingPolicy.IsTeachingWindow(now));
+        Assert.Equal(bank, FedwireOperatingPolicy.IsTeachingWindow(now, WireTransferType.FinancialInstitutionCreditTransfer));
     }
 
     private static FedEnvelope Payment(ProcessingScenario scenario = ProcessingScenario.Standard) =>
