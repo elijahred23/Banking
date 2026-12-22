@@ -19,6 +19,8 @@ The lab emphasizes observable payment behavior rather than a single happy path:
 - check capture, MICR validation, front/back TIFF storage, simplified image cash letters, paying-bank presentment, settlement, and returns.
 - an operator dashboard with live RabbitMQ queue depth, cross-rail lifecycle counts, payment exceptions, master-account movements, balanced-journal controls, and rail health.
 
+[Explore wires, ACH and check image processing](docs/payment-processing-guide.md) with step-by-step exercises, exception scenarios and accounting examples.
+
 ## Run
 
 Prerequisites: .NET 10, SQL Server on `localhost:11433`, and RabbitMQ on `localhost:5672`. The configured RabbitMQ credentials are `taskwrapper` / `taskwrapper123`; SQL Server uses the `BankingDb` database.
