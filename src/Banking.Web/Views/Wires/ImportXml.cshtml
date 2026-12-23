@@ -2,7 +2,7 @@
 @{ ViewData["Title"] = "Paste wire XML"; }
 <div class="row justify-content-center"><div class="col-lg-9">
     <div class="eyebrow">OUTGOING PAYMENT</div>
-    <h1>Paste wire XML</h1>
+    <div class="page-heading mb-3"><h1>Paste wire XML</h1><a asp-action="Create" asp-route-xmlBuilder="true" class="btn btn-outline-primary">Build wire XML</a></div>
     <p>Use one simulated USD customer transfer. Check the debtor name, account and bank against
         <a asp-action="Instructions">wire instructions</a>.</p>
     <form asp-action="ImportXml" method="post" class="surface form-surface">

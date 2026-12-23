@@ -791,3 +791,26 @@ body { -webkit-font-smoothing: antialiased; }
 .rail-experiment-card dt { margin-top:.8rem; font-size:.85rem; color:var(--muted); }
 .rail-experiment-card dd { margin:.2rem 0 0; }
 @media (max-width:767px) { .rail-experiment-grid { grid-template-columns:1fr; } }
+
+/* Guided ISO wire entry */
+.wire-builder { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.12fr); gap:1.5rem; align-items:start; }
+.wire-builder fieldset { padding:0 0 1.3rem; border-bottom:1px solid var(--line); }
+.wire-builder fieldset + fieldset { margin-top:1.3rem; }
+.wire-builder legend { float:none; font-size:1.1rem; font-weight:700; margin:0; }
+.wire-builder label { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:.25rem; font-size:.88rem; font-weight:600; margin:1rem 0 .35rem; }
+.wire-builder label code { color:var(--blue-dark); background:#edf5f7; padding:.12rem .35rem; border-radius:4px; font-weight:500; }
+.wire-builder select { text-overflow:ellipsis; }
+.wire-output { position:sticky; top:5rem; overflow:hidden; }
+.wire-output header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:.6rem; padding:1.2rem; }
+.wire-output .xml-viewer { min-height:18rem; max-height:56vh; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.8rem; line-height:1.7; }
+.wire-output #xml-status { background:#eaf4f7; color:#18516a; padding:.7rem 1.2rem; font-size:.88rem; }
+.wire-output #xml-status.problem { background:#fff3db; color:#7c4513; }
+@media (max-width: 1050px) {
+    .wire-builder { grid-template-columns:minmax(0,1fr); }
+    .wire-output { position:static; }
+    .wire-builder .form-surface { padding:1rem; }
+}
+#xml-missing { background:#10252f; padding:1rem; }
+#xml-missing button { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem; background:transparent; width:100%; border:0; border-bottom:1px solid #ffffff20; color:#e0eef3; text-align:left; padding:.85rem .5rem; font-size:.88rem; }
+#xml-missing button:hover, #xml-missing button:focus-visible { background:#214455; }
+#xml-missing code { color:#70d6e8; min-width:9rem; }

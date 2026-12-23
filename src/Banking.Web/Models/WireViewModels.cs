@@ -6,6 +6,9 @@ namespace Banking.Web.Models;
 
 public sealed class CreateWireViewModel
 {
+    public bool XmlBuilder { get; set; }
+    public Dictionary<string, int> SampleAccountCents { get; internal set; } = [];
+    public HashSet<(string Bank, string Account)> SampleRecipients { get; internal set; } = [];
     [StringLength(40)] public string? LearningMissionId { get; set; }
     public WireTransferType TransferType { get; set; }
     public Guid? FromAccountId { get; set; }

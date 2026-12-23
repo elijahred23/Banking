@@ -386,18 +386,19 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
 
     [HttpGet, Authorize(Roles = BankSecurity.PaymentCreator)]
     public async Task<IActionResult> Create(string? learningMission, PaymentRail? rail,
-        ProcessingScenario? scenario, CancellationToken token)
+        ProcessingScenario? scenario, CancellationToken token, bool xmlBuilder = false)
     {
         await using var db = await dbFactory.CreateDbContextAsync(token);
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
         var model = new CreateWireViewModel
         {
+            XmlBuilder = xmlBuilder,
             LearningMissionId = LearningCatalog.Mission(learningMission ?? "")?.Id,
             Rail = rail is PaymentRail.Fedwire or PaymentRail.FedNow or PaymentRail.SwiftCbprPlus
                 ? rail.Value : PaymentRail.Fedwire,
             Scenario = scenario ?? ProcessingScenario.Standard
         };
-        return View(await PopulateAsync(model, bankId, db, token));
+        return View(model.XmlBuilder ? "XmlBuilder" : null, await PopulateAsync(model, bankId, db, token));
     }
 
     [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentCreator)]
@@ -451,7 +452,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
                 "Enter a valid IBAN for this international beneficiary.");
         if (!ModelState.IsValid)
             return preview ? PreviewError()
-                : View(await PopulateAsync(model, bankId, db, token));
+                : View(model.XmlBuilder ? "XmlBuilder" : null, await PopulateAsync(model, bankId, db, token));
 
         var customerReference = model.CustomerReference.Trim().ToUpperInvariant();
         if (await db.WireTransfers.AnyAsync(x => x.BankId == bankId
@@ -460,7 +461,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
             ModelState.AddModelError(nameof(model.CustomerReference),
                 "This bank has already used that customer payment reference.");
             if (preview) return PreviewError();
-            return View(await PopulateAsync(model, bankId, db, token));
+            return View(model.XmlBuilder ? "XmlBuilder" : null, await PopulateAsync(model, bankId, db, token));
         }
 
         var beneficiaryAccount = isInstitutionTransfer
@@ -1074,7 +1075,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
     {
         var accountData = await db.Accounts.Where(x => x.Customer.BankId == bankId)
             .OrderBy(x => x.Customer.Name)
-            .Select(x => new WireAccountChoice(x.Id, x.Customer.Name, x.AccountNumber, x.Balance - x.HeldBalance))
+            .Select(x => new WireAccountChoice(x.Id, x.Customer.Name, x.AccountNumber, x.Balance - x.HeldBalance, x.Status))
             .AsNoTracking().ToListAsync(token);
         model.Accounts = accountData.Select(x => new SelectListItem(
             $"{x.CustomerName} · {x.AccountNumber} · available {x.AvailableBalance:C}", x.Id.ToString())).ToList();
@@ -1082,6 +1083,14 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
             .Select(x => new WireDestinationChoice(x.Id, x.Name, x.RoutingNumber, x.Bic, x.CountryCode,
                 x.FedNowEnabled && x.FedNowReceiveEnabled && x.FedNowOnline, x.SwiftEnabled))
             .AsNoTracking().ToListAsync(token);
+        if (model.XmlBuilder)
+        {
+            model.SampleAccountCents = accountData
+                .Where(x => x.Status == AccountStatus.Open && x.AvailableBalance >= 0.01m)
+                .ToDictionary(x => x.Id.ToString(), x => (int)(Math.Min(10m, x.AvailableBalance) * 100));
+            model.SampleRecipients = bankData.SelectMany(bank => LabBeneficiary.Published(bank.Routing)
+                .Select(recipient => (bank.Id.ToString(), recipient.Account))).ToHashSet();
+        }
         model.Banks = bankData.Select(x => new SelectListItem(
             $"{x.Name} · {x.CountryCode} · BIC {x.Bic}", x.Id.ToString())).ToList();
         model.Rails = Enum.GetValues<PaymentRail>().Where(x => x is PaymentRail.Fedwire
@@ -1140,7 +1149,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
         var bank = await db.Banks.AsNoTracking().SingleAsync(x => x.Id == bankId, token);
         var accountData = await db.Accounts.Where(x => x.Customer.BankId == bankId)
             .OrderBy(x => x.Customer.Name)
-            .Select(x => new WireAccountChoice(x.Id, x.Customer.Name, x.AccountNumber, x.Balance - x.HeldBalance))
+            .Select(x => new WireAccountChoice(x.Id, x.Customer.Name, x.AccountNumber, x.Balance - x.HeldBalance, x.Status))
             .AsNoTracking().ToListAsync(token);
         var accounts = accountData.Select(x => new SelectListItem($"{x.CustomerName} · {x.AccountNumber}", x.Id.ToString())).ToList();
         var bankData = await db.Banks.Where(x => x.Id != bankId)
@@ -1272,7 +1281,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
     private static AchFieldChoices WireChoice(string title, string guidance, IReadOnlyList<AchValueOption> options) => new(title, guidance, options);
     private static AchValueOption WireOption(string label, string? detail, params (string Field, string Value)[] values) =>
         new(label, detail, values.ToDictionary(x => x.Field, x => x.Value));
-    private sealed record WireAccountChoice(Guid Id, string CustomerName, string AccountNumber, decimal AvailableBalance);
+    private sealed record WireAccountChoice(Guid Id, string CustomerName, string AccountNumber, decimal AvailableBalance, AccountStatus Status);
     private sealed record WireDestinationChoice(Guid Id, string Name, string Routing, string Bic,
         string CountryCode, bool FedNowAvailable, bool SwiftEnabled);
     private sealed record WorkflowDebtorChoice(Guid BankId, string BankName, string CustomerName, string AccountNumber,

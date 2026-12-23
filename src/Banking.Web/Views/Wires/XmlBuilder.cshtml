@@ -1,0 +1,112 @@
+@model CreateWireViewModel
+@{
+    ViewData["Title"] = "Build wire XML";
+    var banks = Model.Choices[nameof(Model.ReceiverBankId)].Options;
+    var recipients = Model.Choices[nameof(Model.ReceiverName)].Options;
+}
+<div class="page-heading mb-4">
+    <div><div class="eyebrow">@Model.SenderBankName · Outgoing wire</div>
+        <h1>Build wire XML</h1>
+        <p class="text-secondary mb-0">Fill in the ISO 20022 fields and review the simulated message before approval.</p>
+    </div>
+    <nav class="page-actions" aria-label="Other wire entry options">
+        <a class="btn btn-outline-primary" asp-action="Create">Standard form</a>
+        <a class="btn btn-outline-primary" asp-action="ImportXml">Paste XML</a>
+    </nav>
+</div>
+<div class="wire-builder">
+    <form asp-action="Create" method="post" class="surface form-surface" id="xml-form"
+          data-swift="@((int)PaymentRail.SwiftCbprPlus)" data-fedwire="@((int)PaymentRail.Fedwire)"
+          data-institution="@((int)WireTransferType.FinancialInstitutionCreditTransfer)">
+        <input type="hidden" asp-for="XmlBuilder" />
+        <input type="hidden" asp-for="LearningMissionId" />
+        <div asp-validation-summary="All" class="text-danger" role="alert"></div>
+        <fieldset>
+            <legend>Payment instruction</legend>
+            <label asp-for="TransferType">Message <code>MsgDefIdr</code></label>
+            <select asp-for="TransferType" class="form-select">
+                <option value="@((int)WireTransferType.CustomerCreditTransfer)">pacs.008 · Customer transfer</option>
+                <option value="@((int)WireTransferType.FinancialInstitutionCreditTransfer)">pacs.009 · Bank transfer</option>
+            </select>
+            <label asp-for="Rail">Payment rail <code>BizSvc</code></label>
+            <div class="d-flex flex-wrap gap-2">
+                <select asp-for="Rail" asp-items="Model.Rails" class="form-select flex-grow-1 w-auto" aria-describedby="sample-help"></select>
+                <button type="button" id="random-wire" class="btn btn-outline-primary">Random fill</button>
+            </div>
+            <div class="form-text" id="sample-help">Changing the rail fills a new example for $0.01–$10.00. Use Random fill to try another.</div>
+            <div id="sample-status" class="small mt-1" role="status"></div>
+            <div class="row gx-3">
+                <div class="col-sm-7">
+                    <label asp-for="CustomerReference">Reference <code>EndToEndId</code></label>
+                    <input asp-for="CustomerReference" class="form-control" required minlength="3" maxlength="35" />
+                </div>
+                <div class="col-sm-5">
+                    <label asp-for="Amount">USD <code>IntrBkSttlmAmt</code></label>
+                    <input asp-for="Amount" type="number" value="@(Model.Amount == 0 ? "" : Model.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture))"
+                        min="0.01" max="999999999.99" step="0.01" required class="form-control" placeholder="0.00" inputmode="decimal" />
+                </div>
+            </div>
+        </fieldset>
+        <fieldset>
+            <legend>Sender and recipient</legend>
+            <div data-customer>
+                <label asp-for="FromAccountId">Debit account <code>DbtrAcct</code></label>
+                <select asp-for="FromAccountId" class="form-select" required>
+                    <option value="">Choose an account</option>
+                    @foreach (var source in Model.Accounts)
+                    {
+                        <option value="@source.Value" data-cents="@Model.SampleAccountCents.GetValueOrDefault(source.Value!)">@source.Text</option>
+                    }
+                </select>
+            </div>
+            <p id="master-source" class="form-text" hidden>@Model.SenderBankName master account · @Model.SenderMasterAccountBalance.ToString("C") available</p>
+            <label asp-for="ReceiverBankId">Receiving bank <code id="bank-tag">CdtrAgt</code></label>
+            <select asp-for="ReceiverBankId" class="form-select" required>
+                <option value="">Choose a bank</option>
+                @foreach (var bank in banks)
+                {
+                    <option value="@bank.Values["ReceiverBankId"]" data-rail="@bank.Values["Rail"]">@bank.Label · @bank.Detail</option>
+                }
+            </select>
+            <div data-customer>
+                <label for="recipient">Fill from a lab example or prior wire</label>
+                <select id="recipient" class="form-select">
+                    <option value="">Enter details manually</option>
+                    @foreach (var item in recipients)
+                    {
+                        <option data-sample="@(Model.SampleRecipients.Contains((item.Values["ReceiverBankId"], item.Values["BeneficiaryAccountNumber"])) ? "yes" : "no")"
+                                data-bank="@item.Values["ReceiverBankId"]" data-name="@item.Values["ReceiverName"]"
+                                data-account="@item.Values["BeneficiaryAccountNumber"]">@item.Label · @item.Detail</option>
+                    }
+                </select>
+                <label asp-for="ReceiverName">Beneficiary name <code>Cdtr / Nm</code></label>
+                <input asp-for="ReceiverName" class="form-control" required maxlength="120" />
+                <label asp-for="BeneficiaryAccountNumber">Account or IBAN <code>CdtrAcct</code></label>
+                <input asp-for="BeneficiaryAccountNumber" class="form-control" required minlength="4" maxlength="34" />
+            </div>
+        </fieldset>
+        <label asp-for="Scenario">Learning scenario</label>
+        <select asp-for="Scenario" class="form-select">
+            <option value="Standard">Standard settlement</option>
+            <option value="PendingThenAccepted">Pending, then accepted</option>
+            <option value="FedRejects">Network rejection</option>
+            <option value="MalformedIso">Malformed XML</option>
+        </select>
+        <div class="form-actions mt-4">
+            <button type="submit" class="btn btn-primary">Submit for approval</button>
+            <a asp-action="Index" class="btn btn-light">Cancel</a>
+        </div>
+    </form>
+    <section class="surface wire-output" aria-labelledby="xml-title">
+        <header><div><div class="eyebrow">Live XML preview</div><h2 id="xml-title" class="h5 mb-0">pacs.008.001.08</h2></div>
+            <button id="copy-wire" type="button" class="btn btn-sm btn-outline-primary" disabled>Copy XML</button>
+        </header>
+        <div id="xml-status" role="status"></div>
+        <div id="xml-missing" hidden></div>
+        <pre class="xml-viewer" tabindex="0" aria-label="Generated wire XML"><code></code></pre>
+        <p class="form-text m-0 p-3">Preview only. The lab generates new identifiers and timestamps when processing the wire. A different approver must release it.</p>
+    </section>
+</div>
+@section Scripts {
+    <script src="~/js/wire-builder.js" asp-append-version="true"></script>
+}

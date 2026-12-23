@@ -9,7 +9,7 @@
     {
         <div class="alert alert-info" role="status">Review the imported payment. Nothing has been submitted. Preview wire shows the new XML the lab will generate.</div>
     }
-    <a asp-action="ImportXml" class="btn btn-outline-primary mb-3">Paste wire XML</a>
+    <div class="page-actions mb-3"><a asp-action="Create" asp-route-xmlBuilder="true" class="btn btn-outline-primary">Build wire XML</a> <a asp-action="ImportXml" class="btn btn-outline-primary">Paste wire XML</a></div>
     <form asp-action="Create" method="post" class="surface form-surface" id="wire-create-form" data-fedwire="@((int)PaymentRail.Fedwire)" data-fednow="@((int)PaymentRail.FedNow)">
         <input asp-for="LearningMissionId" type="hidden" />
         @if (Model.LearningMissionId is not null)

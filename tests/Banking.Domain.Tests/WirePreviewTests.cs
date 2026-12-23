@@ -186,6 +186,26 @@ public sealed class WirePreviewTests
             Assert.Throws<FormatException>(() => OutgoingWireImport.Parse(invalid));
     }
 
+    [Fact]
+    public async Task XmlBuilderKeepsScopedChoicesAfterValidationErrors()
+    {
+        var (factory, bank, other, account) = await Seed();
+        var controller = Controller(factory, bank.Id);
+        var page = Assert.IsType<ViewResult>(await controller.Create(null, null, null, default, xmlBuilder: true));
+        Assert.Equal("XmlBuilder", page.ViewName);
+        var draft = Assert.IsType<CreateWireViewModel>(page.Model);
+        Assert.True(draft.XmlBuilder);
+        Assert.Equal(account.Id.ToString(), Assert.Single(draft.Accounts).Value);
+        draft.FromAccountId = Guid.NewGuid();
+        draft.ReceiverBankId = other.Id;
+        draft.Accounts.Clear();
+        var invalid = Assert.IsType<ViewResult>(await controller.Create(draft, default));
+        Assert.Equal("XmlBuilder", invalid.ViewName);
+        Assert.False(controller.ModelState.IsValid);
+        Assert.Equal(account.Id.ToString(), Assert.Single(draft.Accounts).Value);
+        await AssertUnchanged(factory);
+    }
+
     private static async Task AssertUnchanged(PooledDbContextFactory<BankingDbContext> factory, int wires = 0)
     {
         await using var db = factory.CreateDbContext();
