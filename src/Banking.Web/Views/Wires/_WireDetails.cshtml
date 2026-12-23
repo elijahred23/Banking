@@ -42,7 +42,7 @@
         <h2 class="h5">Payment approval required</h2>
         <p class="text-secondary">Created by <strong>@(wire.CreatedBy ?? "legacy user")</strong>. No ISO message has been sent and no funds have been held.</p>
         @if (User.IsInRole(BankSecurity.PaymentApprover)
-            && !string.Equals(wire.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase))
+            && (User.HasAllPermissions() || !string.Equals(wire.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase)))
         {
             <div class="d-flex flex-wrap gap-2">
                 <form asp-action="DecideApproval" method="post">

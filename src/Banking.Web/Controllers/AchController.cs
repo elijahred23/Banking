@@ -174,7 +174,7 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
             return RedirectToAction(nameof(Details), new { id });
         }
         var selfApproval = string.Equals(entry.CreatedBy, User.Identity!.Name, StringComparison.OrdinalIgnoreCase);
-        if (selfApproval)
+        if (selfApproval && !User.HasAllPermissions())
         {
             TempData["Error"] = "The entry creator cannot approve their own ACH entry.";
             return RedirectToAction(nameof(Details), new { id });

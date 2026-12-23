@@ -186,7 +186,7 @@ public sealed partial class AchDeskController
         var e = await db.AchEntries.Include(x => x.Batch).SingleOrDefaultAsync(x => x.Id == id && x.ReceivingBankId == bank, token)
             ?? throw new FormatException("Unknown incoming entry.");
         var f = await db.AchFlows.SingleOrDefaultAsync(x => x.EntryId == id, token) ?? throw new FormatException("No return pending.");
-        Require(f.Stage == "Return review" && f.ReleasedBy != Actor, "A separate approver is required.");
+        Require(f.Stage == "Return review" && (f.ReleasedBy != Actor || User.HasAllPermissions()), "A separate approver is required.");
         if (approve)
         {
             Require(AchSchedule.Day(now) <= AchExceptions.Deadline(AchSchedule.Day(f.Settled!.Value), f.ReturnCode), "Deadline passed.");

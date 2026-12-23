@@ -37,7 +37,7 @@
     <section class="surface p-4 mb-4">
         <div class="eyebrow">DUAL CONTROL</div><h2 class="h5">Independent release required</h2>
         <p class="text-secondary">Created by <strong>@(entry.CreatedBy ?? "legacy workflow")</strong>. No hold, batch, file, or value movement exists yet.</p>
-        @if (User.IsInRole(BankSecurity.PaymentApprover) && !string.Equals(entry.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase))
+        @if (User.IsInRole(BankSecurity.PaymentApprover) && (User.HasAllPermissions() || !string.Equals(entry.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase)))
         {
             @if (!Model.Exposure.WithinLimit) { <div class="alert alert-danger">Projected teaching exposure @Model.Exposure.Proposed.ToString("C") exceeds the @Model.Exposure.Limit.ToString("C") limit. Approval may still be followed by ODFI rejection.</div> }
             <div class="d-flex flex-wrap gap-2">

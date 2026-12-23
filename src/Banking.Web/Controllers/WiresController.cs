@@ -477,7 +477,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
         }
         var isSelfApproval = string.Equals(wire.CreatedBy, User.Identity!.Name,
             StringComparison.OrdinalIgnoreCase);
-        if (isSelfApproval)
+        if (isSelfApproval && !User.HasAllPermissions())
         {
             TempData["Error"] = "The payment creator cannot approve their own payment.";
             return RedirectToAction(nameof(Details), new { id });
