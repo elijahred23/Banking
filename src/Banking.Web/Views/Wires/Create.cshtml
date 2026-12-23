@@ -5,7 +5,12 @@
 }
 <div class="row justify-content-center"><div class="col-lg-7">
     <div class="mb-4"><div class="eyebrow">OUTGOING PAYMENT</div><h1>Create a bank payment</h1><p class="text-secondary">Use <strong>Show values</strong> to select stored accounts and beneficiaries. Selecting a beneficiary fills the receiving bank, name and account together. Domestic selections keep Fedwire when selected.</p></div>
-    <form method="post" class="surface form-surface" id="wire-create-form" data-fedwire="@((int)PaymentRail.Fedwire)" data-fednow="@((int)PaymentRail.FedNow)">
+    @if (ViewData["Imported"] is true)
+    {
+        <div class="alert alert-info" role="status">Review the imported payment. Nothing has been submitted. Preview wire shows the new XML the lab will generate.</div>
+    }
+    <a asp-action="ImportXml" class="btn btn-outline-primary mb-3">Paste wire XML</a>
+    <form asp-action="Create" method="post" class="surface form-surface" id="wire-create-form" data-fedwire="@((int)PaymentRail.Fedwire)" data-fednow="@((int)PaymentRail.FedNow)">
         <input asp-for="LearningMissionId" type="hidden" />
         @if (Model.LearningMissionId is not null)
         {

@@ -342,6 +342,49 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
     }
 
     [HttpGet, Authorize(Roles = BankSecurity.PaymentCreator)]
+    public IActionResult ImportXml() => View(new ImportWireViewModel());
+
+    [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentCreator)]
+    public async Task<IActionResult> ImportXml(ImportWireViewModel model, CancellationToken token)
+    {
+        if (!ModelState.IsValid) return View(model);
+        OutgoingWireImport payment;
+        try { payment = OutgoingWireImport.Parse(model.Xml); }
+        catch (FormatException error)
+        {
+            ModelState.AddModelError(nameof(model.Xml), error.Message);
+            return View(model);
+        }
+
+        await using var db = await dbFactory.CreateDbContextAsync(token);
+        var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
+        var bank = await db.Banks.SingleAsync(x => x.Id == bankId, token);
+        var swift = payment.Rail == PaymentRail.SwiftCbprPlus;
+        var accounts = await db.Accounts.Where(x => x.Customer.BankId == bankId
+                && x.AccountNumber == payment.DebtorAccount)
+            .Select(x => new { x.Id, x.Customer.Name }).Take(2).ToListAsync(token);
+        var receivers = await db.Banks.Where(x => x.Id != bankId &&
+                (swift ? x.Bic : x.RoutingNumber) == payment.Receiver)
+            .Select(x => x.Id).Take(2).ToListAsync(token);
+        if ((swift ? bank.Bic : bank.RoutingNumber) != payment.Sender || accounts.Count != 1 ||
+            !string.Equals(accounts[0].Name, payment.Debtor, StringComparison.OrdinalIgnoreCase))
+            ModelState.AddModelError(nameof(model.Xml), "Check the debtor agent, customer name and account against the active bank.");
+        if (receivers.Count != 1)
+            ModelState.AddModelError(nameof(model.Xml), "The creditor agent must identify one other lab bank.");
+        if (!ModelState.IsValid) return View(model);
+
+        var draft = new CreateWireViewModel
+        {
+            TransferType = WireTransferType.CustomerCreditTransfer, Rail = payment.Rail,
+            FromAccountId = accounts[0].Id, ReceiverBankId = receivers[0],
+            ReceiverName = payment.Beneficiary, BeneficiaryAccountNumber = payment.BeneficiaryAccount,
+            Amount = payment.Amount, CustomerReference = payment.Reference, Scenario = ProcessingScenario.Standard
+        };
+        ViewData["Imported"] = true;
+        return View("Create", await PopulateAsync(draft, bankId, db, token));
+    }
+
+    [HttpGet, Authorize(Roles = BankSecurity.PaymentCreator)]
     public async Task<IActionResult> Create(string? learningMission, PaymentRail? rail,
         ProcessingScenario? scenario, CancellationToken token)
     {

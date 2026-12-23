@@ -117,3 +117,9 @@ public sealed class SystemEventViewModel
 }
 
 public sealed record WireLiquidityViewModel(Bank Bank, IReadOnlyList<WireTransfer> Waiting);
+
+public sealed class ImportWireViewModel
+{
+    [Required, StringLength(OutgoingWireImport.MaxLength)]
+    public string Xml { get; set; } = "";
+}

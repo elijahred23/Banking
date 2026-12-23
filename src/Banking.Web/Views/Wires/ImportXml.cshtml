@@ -1,0 +1,19 @@
+@model ImportWireViewModel
+@{ ViewData["Title"] = "Paste wire XML"; }
+<div class="row justify-content-center"><div class="col-lg-9">
+    <div class="eyebrow">OUTGOING PAYMENT</div>
+    <h1>Paste wire XML</h1>
+    <p>Use one simulated USD customer transfer. Check the debtor name, account and bank against
+        <a asp-action="Instructions">wire instructions</a>.</p>
+    <form asp-action="ImportXml" method="post" class="surface form-surface">
+        <label asp-for="Xml" class="form-label">pacs.008.001.08 XML</label>
+        <p id="xml-help" class="form-text">Paste a lab Message envelope or a standalone Document. Without a header, routing numbers select Fedwire and BICs select SWIFT. Include the lab header for FedNow.</p>
+        <textarea asp-for="Xml" class="form-control font-monospace" rows="16" spellcheck="false" aria-describedby="xml-help xml-error" required></textarea>
+        <span asp-validation-for="Xml" class="text-danger" id="xml-error" role="alert"></span>
+        <p class="mt-3">Only the payment fields on the review form carry over. The lab regenerates the XML, identifiers and dates after submission. It uses EndToEndId as the customer reference.</p>
+        <div class="form-actions">
+            <button class="btn btn-primary" type="submit">Review outgoing wire</button>
+            <a class="btn btn-light" asp-action="Index">Cancel</a>
+        </div>
+    </form>
+</div></div>

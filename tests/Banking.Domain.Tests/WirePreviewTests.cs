@@ -142,6 +142,50 @@ public sealed class WirePreviewTests
         await AssertUnchanged(factory);
     }
 
+    [Theory]
+    [InlineData(PaymentRail.Fedwire)]
+    [InlineData(PaymentRail.FedNow)]
+    [InlineData(PaymentRail.SwiftCbprPlus)]
+    public async Task ImportReviewsScopedPaymentWithoutSaving(PaymentRail rail)
+    {
+        var (factory, bank, other, account) = await Seed();
+        var wire = new WireTransfer
+        {
+            SenderName = "Creditor", ReceiverName = "Test & Co", Amount = 12.34m,
+            CustomerReference = "XML-123", BeneficiaryAccountNumber = "001234"
+        };
+        var iso = new IsoMessageService();
+        var xml = rail switch
+        {
+            PaymentRail.FedNow => iso.CreateFedNowPacs008(wire, bank, other, account.AccountNumber, "001234"),
+            PaymentRail.SwiftCbprPlus => iso.CreateCbprPlusPacs008(wire, bank, other, account.AccountNumber, "001234"),
+            _ => iso.CreatePacs008(wire, bank, other, account.AccountNumber, "001234")
+        };
+        var result = Assert.IsType<ViewResult>(await Controller(factory, bank.Id)
+            .ImportXml(new() { Xml = xml }, default));
+        Assert.Equal("Create", result.ViewName);
+        var draft = Assert.IsType<CreateWireViewModel>(result.Model);
+        Assert.Equal(rail, draft.Rail);
+        Assert.Equal(account.Id, draft.FromAccountId);
+        Assert.Equal(other.Id, draft.ReceiverBankId);
+        Assert.Equal("001234", draft.BeneficiaryAccountNumber);
+        Assert.Equal(wire.ReceiverName, draft.ReceiverName);
+        Assert.Equal(wire.CustomerReference, draft.CustomerReference);
+        Assert.Equal(wire.Amount, draft.Amount);
+
+        var wrongBank = Controller(factory, other.Id);
+        await wrongBank.ImportXml(new() { Xml = xml }, default);
+        Assert.False(wrongBank.ModelState.IsValid);
+        await AssertUnchanged(factory);
+
+        var doc = System.Xml.Linq.XDocument.Parse(xml).Root!.Elements().Last().ToString();
+        Assert.Equal(rail == PaymentRail.FedNow ? PaymentRail.Fedwire : rail, OutgoingWireImport.Parse(doc).Rail);
+        foreach (var invalid in new[] { "<broken>", "<!DOCTYPE Document>" + doc,
+            doc.Replace("USD", "EUR"), doc.Replace("12.34", "12.345"),
+            doc.Replace("<NbOfTxs>1", "<NbOfTxs>2") })
+            Assert.Throws<FormatException>(() => OutgoingWireImport.Parse(invalid));
+    }
+
     private static async Task AssertUnchanged(PooledDbContextFactory<BankingDbContext> factory, int wires = 0)
     {
         await using var db = factory.CreateDbContext();

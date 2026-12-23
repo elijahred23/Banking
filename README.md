@@ -33,6 +33,23 @@ The script builds the solution once, starts the web app before the worker servic
 and stops every project when you press Ctrl+C. Run `python3 run_all.py --help` for
 configuration and build options.
 
+If Ctrl+C leaves processes running, use `stop_all.py` to force-stop the launcher
+and this checkout's .NET apps under their project bin directories, including
+workers and simulators. This can interrupt in-flight work. SQL Server, RabbitMQ
+and unrelated .NET applications stay running.
+
+Install psutil once if needed (on Windows use `.venv\Scripts\python.exe`).
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install psutil==7.2.2
+```
+
+```bash
+python3 stop_all.py --dry-run   # List matching processes
+python3 stop_all.py             # Force shutdown
+```
+
 To debug the complete stack in VS Code, open **Run and Debug**, select
 **Banking: All services**, and press F5. The compound configuration builds the solution
 once, starts every web/worker/simulator project under the debugger, opens the web app,
