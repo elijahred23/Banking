@@ -11,10 +11,14 @@
     var activeRoleLabel = activeRoleKey == "all" ? "All permissions"
         : char.ToUpperInvariant(activeRoleKey[0]) + activeRoleKey[1..];
     var returnUrl = $"{Context.Request.PathBase}{Context.Request.Path}{Context.Request.QueryString}";
+    DateTimeOffset? sharedTime = null;
     var banks = new List<Bank>();
     if (User.Identity?.IsAuthenticated == true)
     {
         await using var db = await DbFactory.CreateDbContextAsync();
+        if (User.IsInRole(BankSecurity.Operations))
+            sharedTime = await db.SimulationStates.Where(x => x.Name == "default")
+                .Select(x => (DateTimeOffset?)x.CurrentUtc).SingleOrDefaultAsync(Context.RequestAborted);
         banks = await db.Banks.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
     }
 }
@@ -53,7 +57,30 @@
             <a class="workspace-login-brand" asp-controller="Home" asp-action="Index"><span class="brand-mark">B</span> Bank Payments Lab</a>
         }
     </div>
-    <div class="workspace-header-actions"><span class="workspace-environment"><span aria-hidden="true"></span> Simulation</span>
+    <div class="workspace-header-actions">
+    @if (sharedTime is { } clock)
+    {
+        <form id="shared-clock" asp-controller="PaymentDesk" asp-action="NextEvent" method="post">
+            <div class="clock-readout"><strong>Shared lab clock</strong>
+                <span id="shared-time">@clock.ToString("MMM d, yyyy · HH:mm 'UTC'")</span>
+            </div>
+            <button class="btn btn-sm btn-primary" type="submit" aria-label="Advance shared clock to next date for all banks"
+                    title="Advance all banks to the next banking date or earlier ACH event">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>
+                </svg>
+                Next date →
+            </button>
+            <div id="clock-result" role="status" hidden>
+                <span></span>
+                <button type="button" class="btn-close" aria-label="Dismiss clock update"></button>
+            </div>
+        </form>
+    }
+    else
+    {
+        <span class="workspace-environment"><span aria-hidden="true"></span> Simulation</span>
+    }
     @if (User.Identity?.IsAuthenticated == true)
     {
 <div class="dropdown context-switcher">

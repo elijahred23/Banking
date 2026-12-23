@@ -22,3 +22,40 @@ document.addEventListener("click", event => {
     const dropdown = option.closest(".dropdown")?.querySelector("[data-bs-toggle='dropdown']");
     if (dropdown && window.bootstrap) bootstrap.Dropdown.getOrCreateInstance(dropdown).hide();
 });
+
+(() => {
+    const form = document.getElementById('shared-clock');
+    if (!form) return;
+    const advance = form.querySelector('[type=submit]');
+    const result = document.getElementById('clock-result');
+    const message = result.querySelector('span');
+    let timeout;
+    result.querySelector('button').addEventListener('click', () => {
+        result.hidden = true;
+        advance.focus();
+    });
+
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (advance.disabled) return;
+        advance.disabled = true;
+        clearTimeout(timeout);
+        result.hidden = false;
+        message.textContent = 'Advancing the shared clock for all banks…';
+        try {
+            const response = await fetch(form.action, {
+                method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' }
+            });
+            if (!response.ok || response.redirected) throw new Error();
+            const { currentUtc } = await response.json();
+            if (!currentUtc) throw new Error();
+            document.getElementById('shared-time').textContent = currentUtc;
+            message.textContent = 'All banks advanced to ' + currentUtc + '. Refresh to see updated processing results.';
+            timeout = setTimeout(() => { result.hidden = true; }, 7000);
+        } catch {
+            message.textContent = 'Could not confirm the time change. Check the shared clock before trying again.';
+        } finally {
+            advance.disabled = false;
+        }
+    });
+})();

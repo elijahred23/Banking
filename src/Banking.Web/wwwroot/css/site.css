@@ -818,3 +818,21 @@ body { -webkit-font-smoothing: antialiased; }
 .ach-sample { background:#edf6f8; border:1px solid #c8e1e6; border-radius:12px; padding:1rem; }
 .ach-sample #ach-random { min-height:44px; background:white; color:var(--blue-dark); }
 .ach-sample #ach-random:hover { background:var(--blue-dark); color:white; }
+
+/* Shared clock in the sticky workspace header */
+#shared-clock { display:flex; align-items:center; gap:.85rem; flex-shrink:0; }
+#shared-clock .clock-readout { display:grid; color:var(--muted); font-size:.74rem; line-height:1.5; font-variant-numeric:tabular-nums; white-space:nowrap; }
+#shared-clock strong { color:var(--ink); font-size:.8rem; }
+#shared-clock [type=submit] { display:flex; align-items:center; gap:.45rem; min-height:42px; padding:0 .85rem; white-space:nowrap; }
+#clock-result { position:absolute; top:100%; right:1rem; width:min(24rem,calc(100vw - 2rem)); background:var(--navy); color:white; font-size:.9rem; padding:1rem 2.6rem 1rem 1rem; border-radius:10px; box-shadow:0 6px 20px #102d3b33; }
+#clock-result .btn-close { position:absolute; top:.85rem; right:.8rem; filter:invert(1); opacity:1; }
+.workspace-header-actions:has(#shared-clock) { flex-shrink:0; }
+@media (max-width: 800px) {
+    #shared-clock .clock-readout { display:none; }
+    .workspace-topbar:has(#shared-clock) .workspace-breadcrumb { display:none; }
+    #shared-clock [type=submit] { padding:0 .55rem; font-size:.78rem; }
+}
+@media (max-width: 370px) {
+    #shared-clock svg { display:none; }
+    .workspace-header-actions:has(#shared-clock) { gap:5px; }
+}

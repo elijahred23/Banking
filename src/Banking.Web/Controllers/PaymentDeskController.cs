@@ -106,6 +106,9 @@ public sealed class PaymentDeskController(IDbContextFactory<BankingDbContext> fa
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
         // Recompute on the server; clients cannot choose another bank's event or rewind time.
         var state = await simulation.AdvanceToNextAchDateAsync(bankId, token);
+        if (Request.Headers.Accept.Contains("application/json"))
+            return Json(new { currentUtc = state.CurrentUtc.ToString("MMM d, yyyy · HH:mm 'UTC'") });
+
         TempData["Notice"] = $"Shared lab clock advanced to {state.CurrentUtc:u}. This affects all banks. Eligible ACH work proceeds when its workers run; wire transport and generator pace still use wall time.";
         return RedirectToAction(nameof(Index));
     }
