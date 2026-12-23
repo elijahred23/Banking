@@ -499,7 +499,9 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
 
     private static async Task<DateOnly> FirstDate(BankingDbContext db, CancellationToken token)
     {
-        var today = DateOnly.FromDateTime((await AchProcessing.Clock(db,token)).UtcDateTime);
+        var simulatedToday = DateOnly.FromDateTime((await AchProcessing.Clock(db, token)).UtcDateTime);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (simulatedToday > today) today = simulatedToday;
         return AchBusinessCalendar.IsBankingDay(today) ? today : AchBusinessCalendar.NextBankingDay(today);
     }
 
