@@ -23,7 +23,8 @@ public sealed class AchBatchProcessor(NachaFileWriter writer)
         // An already approved item can wait for review across a clock advance.
         var errors = AchRules.Validate(entry, flow.RiskCleared && entry.EffectiveEntryDate < processingDate
             ? entry.EffectiveEntryDate : processingDate).ToList();
-        if (entry.CreatedBy == entry.ApprovedBy) errors.Add(new(nameof(entry.ApprovedBy),"Independent release is required."));
+        if (!AchRules.IsIndependentApprover(entry.CreatedBy, entry.ApprovedBy))
+            errors.Add(new(nameof(entry.ApprovedBy), "Independent release is required."));
         if (entry.OriginatingAccount.Customer.BankId != bankId)
             errors.Add(new(nameof(entry.OriginatingAccountId), "The originating account does not belong to this bank."));
         if (!AchRules.Prenote(entry.TransactionCode) && AchRules.IsCredit(entry.TransactionCode) && !AccountAvailabilityPolicy.CanDebit(entry.OriginatingAccount, entry.Amount))

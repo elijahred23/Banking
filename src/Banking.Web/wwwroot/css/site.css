@@ -814,3 +814,7 @@ body { -webkit-font-smoothing: antialiased; }
 #xml-missing button { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem; background:transparent; width:100%; border:0; border-bottom:1px solid #ffffff20; color:#e0eef3; text-align:left; padding:.85rem .5rem; font-size:.88rem; }
 #xml-missing button:hover, #xml-missing button:focus-visible { background:#214455; }
 #xml-missing code { color:#70d6e8; min-width:9rem; }
+
+.ach-sample { background:#edf6f8; border:1px solid #c8e1e6; border-radius:12px; padding:1rem; }
+.ach-sample #ach-random { min-height:44px; background:white; color:var(--blue-dark); }
+.ach-sample #ach-random:hover { background:var(--blue-dark); color:white; }

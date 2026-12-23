@@ -5,7 +5,15 @@
 }
 <div class="row justify-content-center"><div class="col-lg-8">
 <div class="mb-4"><div class="eyebrow">ACH ENTRY</div><h1>Create ACH credit or debit</h1><p class="text-secondary">Use <strong>Show values</strong> beside any field to see accepted choices and database-backed examples. Selecting a receiver or company fills its related fields together.</p></div>
-<form method="post" class="surface form-surface">
+<form id="ach-create" method="post" class="surface form-surface">
+<section class="ach-sample mb-4">
+    <div class="d-flex flex-wrap align-items-end gap-3">
+    <div class="flex-grow-1"><div class="field-label-row"><label asp-for="Purpose" class="form-label"></label><partial name="_ValuePicker" model="Picker(nameof(Model.Purpose))" /></div><select asp-for="Purpose" asp-items="Html.GetEnumSelectList<AchPaymentPurpose>().Where(x => x.Value != ((int)AchPaymentPurpose.TaxPaymentEftps).ToString())" class="form-select"></select><span asp-validation-for="Purpose" class="text-danger"></span></div>
+        <button type="button" id="ach-random" class="btn btn-outline-primary" data-url="@Url.Action("RandomFill")">Random fill</button>
+    </div>
+    <p class="form-text mb-0">Changing the purpose fills a $0.01–$10.00 lab example. Choose Random fill for another, or edit any field before queueing.</p>
+    <div id="ach-sample-status" role="status" class="small mt-1"></div>
+</section>
 <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
 
 <div class="mb-3">
@@ -17,9 +25,8 @@
     <div class="col-md-6 mb-3"><div class="field-label-row"><label asp-for="CompanyId" class="form-label"></label><partial name="_ValuePicker" model="Picker(nameof(Model.CompanyId))" /></div><input asp-for="CompanyId" class="form-control"><span asp-validation-for="CompanyId" class="text-danger"></span></div>
 </div>
 <div class="row">
-    <div class="col-md-4 mb-3"><div class="field-label-row"><label asp-for="Purpose" class="form-label"></label><partial name="_ValuePicker" model="Picker(nameof(Model.Purpose))" /></div><select asp-for="Purpose" asp-items="Html.GetEnumSelectList<AchPaymentPurpose>()" class="form-select"></select><span asp-validation-for="Purpose" class="text-danger"></span></div>
-    <div class="col-md-4 mb-3"><div class="field-label-row"><label asp-for="SecCode" class="form-label">SEC code</label><partial name="_ValuePicker" model="Picker(nameof(Model.SecCode))" /></div><select asp-for="SecCode" asp-items="Html.GetEnumSelectList<AchStandardEntryClass>()" class="form-select"></select><span asp-validation-for="SecCode" class="text-danger"></span></div>
-    <div class="col-md-4 mb-3"><div class="field-label-row"><label asp-for="TransactionCode" class="form-label"></label><partial name="_ValuePicker" model="Picker(nameof(Model.TransactionCode))" /></div><select asp-for="TransactionCode" asp-items='Html.GetEnumSelectList<AchTransactionCode>().Where(x => x.Value != "23" && x.Value != "33")'  class="form-select"></select><span asp-validation-for="TransactionCode" class="text-danger"></span></div>
+    <div class="col-md-6 mb-3"><div class="field-label-row"><label asp-for="SecCode" class="form-label">SEC code</label><partial name="_ValuePicker" model="Picker(nameof(Model.SecCode))" /></div><select asp-for="SecCode" asp-items="Html.GetEnumSelectList<AchStandardEntryClass>()" class="form-select"></select><span asp-validation-for="SecCode" class="text-danger"></span></div>
+    <div class="col-md-6 mb-3"><div class="field-label-row"><label asp-for="TransactionCode" class="form-label"></label><partial name="_ValuePicker" model="Picker(nameof(Model.TransactionCode))" /></div><select asp-for="TransactionCode" asp-items='Html.GetEnumSelectList<AchTransactionCode>().Where(x => x.Value != "23" && x.Value != "33")'  class="form-select"></select><span asp-validation-for="TransactionCode" class="text-danger"></span></div>
 </div>
 <div class="mb-3"><div class="field-label-row"><label asp-for="ReceiverName" class="form-label"></label><partial name="_ValuePicker" model="Picker(nameof(Model.ReceiverName))" /></div><input asp-for="ReceiverName" class="form-control"><span asp-validation-for="ReceiverName" class="text-danger"></span></div>
 <div class="row">
@@ -35,6 +42,9 @@
     <div class="col-md-6 mb-3"><div class="field-label-row"><label asp-for="CaseType" class="form-label"></label><partial name="_ValuePicker" model="Picker(nameof(Model.CaseType))" /></div><select asp-for="CaseType" asp-items="Html.GetEnumSelectList<AchLearningCaseType>()" class="form-select"></select><div class="form-text">Blind modes conceal the injected condition. Use lifecycle and operations evidence to diagnose it.</div></div>
 </div>
 <div class="mb-4"><div class="field-label-row"><label asp-for="Addenda05" class="form-label">Addenda 05 (optional)</label><partial name="_ValuePicker" model="Picker(nameof(Model.Addenda05))" /></div><textarea asp-for="Addenda05" class="form-control" rows="2"></textarea><span asp-validation-for="Addenda05" class="text-danger"></span></div>
-<div class="form-actions"><button class="btn btn-primary">Queue ACH entry</button><a class="btn btn-light" asp-action="Index">Cancel</a></div>
+<div class="form-actions"><button type="submit" class="btn btn-primary">Queue ACH entry</button><a class="btn btn-light" asp-action="Index">Cancel</a></div>
 </form></div></div>
-@section Scripts { <partial name="_ValidationScriptsPartial" /> }
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+    <script src="~/js/ach-random.js" asp-append-version="true"></script>
+}

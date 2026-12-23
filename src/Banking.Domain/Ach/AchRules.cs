@@ -4,6 +4,10 @@ public sealed record AchValidationError(string Field, string Message);
 
 public static class AchRules
 {
+    public static bool IsIndependentApprover(string? creator, string? approver) =>
+        !string.IsNullOrWhiteSpace(approver) &&
+        !string.Equals(creator, approver, StringComparison.OrdinalIgnoreCase);
+
     public static bool Prenote(AchTransactionCode code) =>
         code is AchTransactionCode.CheckingPrenote or AchTransactionCode.SavingsPrenote;
 

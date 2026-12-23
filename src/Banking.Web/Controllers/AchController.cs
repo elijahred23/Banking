@@ -57,6 +57,70 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
     }
 
     [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentCreator)]
+    public async Task<IActionResult> RandomFill(AchPaymentPurpose purpose, CancellationToken token)
+    {
+        if (!ModelState.IsValid || !AchEntryProfile.Standard().Any(x => x.Purpose == purpose))
+            return BadRequest("Select payroll, vendor payment or consumer debit.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(token);
+        var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
+        var country = await db.Banks.Where(x => x.Id == bankId).Select(x => x.CountryCode).SingleAsync(token);
+        var routes = await db.Banks.Where(x => x.Id != bankId && x.CountryCode == country)
+            .Select(x => x.RoutingNumber).ToListAsync(token);
+        var receivers = routes.Where(AbaRoutingNumberValidator.IsValid)
+            .SelectMany(route => LabBeneficiary.Published(route)
+                .Where(x => x.Name.Length <= 22 && x.Account.Length <= 17)
+                .Select(x => new { Route = route, x.Name, x.Account })).ToList();
+        if (receivers.Count == 0) return BadRequest("No published ACH receivers are available for this bank.");
+
+        var accounts = await db.Accounts.Where(x => x.Customer.BankId == bankId && x.Status == AccountStatus.Open)
+            .Select(x => new { x.Id, Available = x.Balance - x.HeldBalance }).ToListAsync(token);
+        var companies = await db.AchCompanies.AsNoTracking().Where(x => x.BankId == bankId).ToListAsync(token);
+        var managed = await db.AchDeskSettings.AnyAsync(x => x.BankId == bankId && x.Managed, token);
+        var profiles = AchEntryProfile.Standard().Where(x => x.Purpose == purpose).ToList();
+        var choices = (from company in companies
+                       where company.Active && (company.Originator == "" ||
+                           string.Equals(company.Originator, User.Identity?.Name, StringComparison.OrdinalIgnoreCase))
+                       join account in accounts on company.AccountId equals account.Id
+                       from profile in profiles
+                       where company.Allowed.Split(',').Contains(profile.Sec.ToString(), StringComparer.OrdinalIgnoreCase)
+                       let limit = profile.SampleLimitCents(account.Available, company)
+                       where limit > 0
+                       select (account.Id, company.Name, company.CompanyId, Profile: profile, Limit: limit)).ToList();
+        if (!managed && choices.Count == 0)
+        {
+            var id = $"LAB{Guid.NewGuid():N}"[..10].ToUpperInvariant();
+            choices.AddRange(from account in accounts
+                             from profile in profiles
+                             let limit = profile.SampleLimitCents(account.Available, null)
+                             where limit > 0
+                             select (account.Id, "LAB PAYMENTS", id, profile, limit));
+        }
+        if (choices.Count == 0)
+            return BadRequest("No eligible account and company for this purpose. Check available funds and company permissions.");
+
+        var choice = choices[Random.Shared.Next(choices.Count)];
+        var receiver = receivers[Random.Shared.Next(receivers.Count)];
+        var cents = Random.Shared.Next(1, choice.Limit + 1);
+        return Json(new
+        {
+            OriginatingAccountId = choice.Id, CompanyName = choice.Name, choice.CompanyId,
+            SecCode = (int)choice.Profile.Sec, TransactionCode = (int)choice.Profile.Code,
+            ReceiverName = receiver.Name, ReceivingRoutingNumber = receiver.Route,
+            ReceivingAccountNumber = receiver.Account,
+            Amount = (cents / 100m).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
+            EffectiveEntryDate = await FirstDate(db, token),
+            EntryDescription = purpose switch
+            {
+                AchPaymentPurpose.Payroll => "PAYROLL",
+                AchPaymentPurpose.VendorPayment => "VENDOR",
+                _ => "PAYMENT"
+            },
+            Addenda05 = $"Lab payment {Guid.NewGuid():N}"[..20]
+        });
+    }
+
+    [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentCreator)]
     public async Task<IActionResult> Create(CreateAchViewModel model, CancellationToken token)
     {
         await using var db = await dbFactory.CreateDbContextAsync(token);
@@ -173,15 +237,14 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
             TempData["Error"] = "This ACH entry is no longer waiting for approval.";
             return RedirectToAction(nameof(Details), new { id });
         }
-        var selfApproval = string.Equals(entry.CreatedBy, User.Identity!.Name, StringComparison.OrdinalIgnoreCase);
-        if (selfApproval && !User.HasAllPermissions())
+        var approvedBy = User.Identity?.Name;
+        if (!AchRules.IsIndependentApprover(entry.CreatedBy, approvedBy))
         {
-            TempData["Error"] = "The entry creator cannot approve their own ACH entry.";
+            TempData["Error"] = "Switch to a different approver at this bank. The entry is still pending approval.";
             return RedirectToAction(nameof(Details), new { id });
         }
         var normalizedReason = string.IsNullOrWhiteSpace(reason) ? "Approver declined the ACH entry." : reason.Trim();
         var decisionReason = approve ? null : normalizedReason[..Math.Min(500, normalizedReason.Length)];
-        var approvedBy = User.Identity.Name;
         var approvedDate = DateTimeOffset.UtcNow;
         var nextStatus = approve ? AchEntryStatus.Entered : AchEntryStatus.Rejected;
         var strategy = db.Database.CreateExecutionStrategy();
@@ -629,35 +692,16 @@ public sealed class AchController(IDbContextFactory<BankingDbContext> dbFactory,
 
     private static List<AchValueOption> StandardEntryProfiles()
     {
-        var profiles = new List<AchValueOption>();
-        Add(AchPaymentPurpose.Payroll, AchStandardEntryClass.Ppd, true);
-        Add(AchPaymentPurpose.ConsumerDebit, AchStandardEntryClass.Ppd, false);
-        Add(AchPaymentPurpose.ConsumerDebit, AchStandardEntryClass.Web, false);
-        Add(AchPaymentPurpose.ConsumerDebit, AchStandardEntryClass.Tel, false);
-        Add(AchPaymentPurpose.VendorPayment, AchStandardEntryClass.Ccd, true);
-        Add(AchPaymentPurpose.VendorPayment, AchStandardEntryClass.Ccd, false);
-        Add(AchPaymentPurpose.VendorPayment, AchStandardEntryClass.Ctx, true);
-        Add(AchPaymentPurpose.VendorPayment, AchStandardEntryClass.Ctx, false);
-        return profiles;
-
-        void Add(AchPaymentPurpose purpose, AchStandardEntryClass sec, bool credit)
+        return AchEntryProfile.Standard().Select(profile =>
         {
-            foreach (var savings in new[] { false, true })
-            {
-                var code = (credit, savings) switch
-                {
-                    (true, false) => AchTransactionCode.CheckingCredit,
-                    (true, true) => AchTransactionCode.SavingsCredit,
-                    (false, false) => AchTransactionCode.CheckingDebit,
-                    _ => AchTransactionCode.SavingsDebit
-                };
-                profiles.Add(Option($"{purpose} · {sec.ToString().ToUpperInvariant()} · {(savings ? "savings" : "checking")} {(credit ? "credit" : "debit")}",
-                    credit ? "Sends funds to the receiver" : "Collects funds from the receiver",
-                    (nameof(CreateAchViewModel.Purpose), Convert.ToInt32(purpose).ToString()),
-                    (nameof(CreateAchViewModel.SecCode), Convert.ToInt32(sec).ToString()),
-                    (nameof(CreateAchViewModel.TransactionCode), Convert.ToInt32(code).ToString())));
-            }
-        }
+            var credit = AchRules.IsCredit(profile.Code);
+            var savings = profile.Code is AchTransactionCode.SavingsCredit or AchTransactionCode.SavingsDebit;
+            return Option($"{profile.Purpose} · {profile.Sec.ToString().ToUpperInvariant()} · {(savings ? "savings" : "checking")} {(credit ? "credit" : "debit")}",
+                credit ? "Sends funds to the receiver" : "Collects funds from the receiver",
+                (nameof(CreateAchViewModel.Purpose), ((int)profile.Purpose).ToString()),
+                (nameof(CreateAchViewModel.SecCode), ((int)profile.Sec).ToString()),
+                (nameof(CreateAchViewModel.TransactionCode), ((int)profile.Code).ToString()));
+        }).ToList();
     }
 
     private static List<AchValueOption> TextOptions(IEnumerable<string?> values, string field) => values
