@@ -266,6 +266,8 @@ public sealed partial class BankingDbContext(DbContextOptions<BankingDbContext> 
         modelBuilder.Entity<CheckLedgerEntry>().Property(x => x.Credit).HasPrecision(19, 4);
         modelBuilder.Entity<CheckLedgerEntry>().HasIndex(x => x.CheckDepositId);
         modelBuilder.Entity<CheckLedgerEntry>().HasIndex(x => x.JournalId);
+        // Workers append events with application-assigned IDs to already tracked deposits.
+        modelBuilder.Entity<CheckEvent>().Property(x => x.Id).ValueGeneratedNever();
         modelBuilder.Entity<CheckEvent>().HasIndex(x => x.CheckDepositId);
         modelBuilder.Entity<CheckDeposit>().HasOne(x => x.DepositoryBank).WithMany()
             .HasForeignKey(x => x.DepositoryBankId).OnDelete(DeleteBehavior.Restrict);
