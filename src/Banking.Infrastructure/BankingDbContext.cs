@@ -96,6 +96,14 @@ public sealed partial class BankingDbContext(DbContextOptions<BankingDbContext> 
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<LabProfile>().ToTable("LabProfiles").HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId).OnDelete(DeleteBehavior.NoAction);
+        modelBuilder.Entity<LabProfile>().HasIndex(x => new { x.State, x.Due });
+        modelBuilder.Entity<LabDecision>().ToTable("LabDecisions").HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId).OnDelete(DeleteBehavior.NoAction);
+        modelBuilder.Entity<LabDecision>().HasIndex(x => new { x.BankId, x.Key }).IsUnique();
+        modelBuilder.Entity<LabDecision>().HasIndex(x => new { x.BankId, x.At });
+        modelBuilder.Entity<LabDecision>().HasIndex(x => new { x.Correlation });
+        modelBuilder.Entity<LabDecision>().HasIndex(x => new { x.ItemId });
+        modelBuilder.Entity<LabProfile>().Property(x => x.Revision).IsConcurrencyToken();
         var reserve = modelBuilder.Entity<ReserveJournal>();
         reserve.ToTable(t => t.HasCheckConstraint("CK_ReserveJournal", "Amount > 0 AND DebitBankId <> CreditBankId"));
         reserve.Property(x => x.Rail).HasConversion<string>().HasMaxLength(24);
@@ -179,6 +187,7 @@ public sealed partial class BankingDbContext(DbContextOptions<BankingDbContext> 
         modelBuilder.Entity<ConsumerInboxMessage>().HasIndex(x => new { x.BankId, x.CompletedDate });
         modelBuilder.Entity<ConsumerInboxMessage>().HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId)
             .OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<DeadLetterMessage>().Property(x => x.ReplayedDate).IsConcurrencyToken();
         modelBuilder.Entity<DeadLetterMessage>().HasIndex(x => new { x.BankId, x.ReplayedDate, x.FailedDate });
         modelBuilder.Entity<DeadLetterMessage>().HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId)
             .OnDelete(DeleteBehavior.Restrict);

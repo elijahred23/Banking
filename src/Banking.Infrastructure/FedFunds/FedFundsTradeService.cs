@@ -54,26 +54,32 @@ public sealed partial class FedFundsTradeService(IDbContextFactory<BankingDbCont
     public Task ApproveTradeAsync(FedFundsActor actor, Guid tradeId, bool approve, CancellationToken ct) =>
         Transaction(async db => {
             var trade = await Load(db, actor.BankId, tradeId, ct);
-            if (trade.Status != FedFundsTradeStatus.PendingApprovals) throw new InvalidOperationException("Trade is not awaiting approvals.");
-            var maker = trade.ProposalBankId == actor.BankId ? trade.CreatedBy : trade.AcceptedBy;
-            if (string.Equals(maker, actor.OperatorId, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Each bank requires an approver different from its maker.");
-            if (trade.Approvals.Any(x => x.BankId == actor.BankId)) return true;
-            trade.Approvals.Add(new FedFundsApproval { BankId = actor.BankId, OperatorId = actor.OperatorId, Approved = approve });
-            Audit(trade, approve ? "Approved" : "ApprovalRejected", actor.OperatorId, $"Decision for bank {actor.BankId}.");
-            if (!approve) FedFundsPolicy.Transition(trade, FedFundsTradeStatus.Rejected);
-            else if (trade.Approvals.Count(x => x.Approved) == 2)
-            {
-                var line = await Credit(db, trade, ct);
-                FedFundsPolicy.Reserve(line, trade.Principal);
-                trade.CreditReserved = true;
-                trade.Obligations.Add(new FedFundsPaymentObligation { Type = FedFundsObligationType.Funding,
-                    Amount = trade.Principal, DueDate = trade.ValueDate });
-                FedFundsPolicy.Transition(trade, FedFundsTradeStatus.FundingPending);
-                Audit(trade, "CreditReserved", actor.OperatorId, "Both banks approved. Exposure is reserved atomically; funding still requires final Fedwire settlement.");
-            }
-            return true;
+            return await DecideApproval(db, trade, actor, approve, ct);
         }, ct);
+
+    private static async Task<bool> DecideApproval(BankingDbContext db, FedFundsTrade trade,
+        FedFundsActor actor, bool approve, CancellationToken ct)
+    {
+        if (trade.Status != FedFundsTradeStatus.PendingApprovals) throw new InvalidOperationException("Trade is not awaiting approvals.");
+        var maker = trade.ProposalBankId == actor.BankId ? trade.CreatedBy : trade.AcceptedBy;
+        if (string.Equals(maker, actor.OperatorId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Each bank requires an approver different from its maker.");
+        if (trade.Approvals.Any(x => x.BankId == actor.BankId)) return true;
+        trade.Approvals.Add(new FedFundsApproval { BankId = actor.BankId, OperatorId = actor.OperatorId, Approved = approve });
+        Audit(trade, approve ? "Approved" : "ApprovalRejected", actor.OperatorId, $"Decision for bank {actor.BankId}.");
+        if (!approve) FedFundsPolicy.Transition(trade, FedFundsTradeStatus.Rejected);
+        else if (trade.Approvals.Count(x => x.Approved) == 2)
+        {
+            var line = await Credit(db, trade, ct);
+            FedFundsPolicy.Reserve(line, trade.Principal);
+            trade.CreditReserved = true;
+            trade.Obligations.Add(new FedFundsPaymentObligation { Type = FedFundsObligationType.Funding,
+                Amount = trade.Principal, DueDate = trade.ValueDate });
+            FedFundsPolicy.Transition(trade, FedFundsTradeStatus.FundingPending);
+            Audit(trade, "CreditReserved", actor.OperatorId, "Both banks approved. Exposure is reserved atomically; funding still requires final Fedwire settlement.");
+        }
+        return true;
+    }
 
     public Task SetCreditLineAsync(FedFundsActor actor, Guid borrowerId, decimal limit, bool active, CancellationToken ct) =>
         Transaction(async db => {

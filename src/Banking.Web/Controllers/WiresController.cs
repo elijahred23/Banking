@@ -497,7 +497,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
                 message = message with { XmlPayload = message.XmlPayload[..^12] };
             return MessagePreview([message], WireVisualizationPolicy.Preview(wire, senderBank, receiverBank!, account));
         }
-        db.WireTransfers.Add(wire);
+        LabWireCommands.Submit(db, bankId, wire, account, senderBank, receiverBank!);
         await db.SaveChangesAsync(token);
         await LearningRunLinker.AttachAsync(HttpContext, db, bankId, "Wire", wire.Id, token);
         TempData["Notice"] =
@@ -521,25 +521,13 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
         }
         var isSelfApproval = string.Equals(wire.CreatedBy, User.Identity!.Name,
             StringComparison.OrdinalIgnoreCase);
-        if (isSelfApproval && !User.HasAllPermissions())
+        if (isSelfApproval)
         {
             TempData["Error"] = "The payment creator cannot approve their own payment.";
             return RedirectToAction(nameof(Details), new { id });
         }
 
-        wire.ApprovedBy = User.Identity.Name;
-        wire.ApprovedDate = DateTimeOffset.UtcNow;
-        WireWorkflow.Transition(wire, approve ? WireStatus.Created : WireStatus.Rejected);
-        if (approve)
-            db.OutboxMessages.Add(Outbox.Message(Queues.WireCreated, new WireCreated(wire.Id), bankId));
-        db.WireEvents.Add(new WireEvent
-        {
-            WireTransferId = wire.Id,
-            EventType = approve ? "Approved" : "ApprovalRejected",
-            Description = approve
-                ? $"Payment released by {User.Identity.Name} under dual control."
-                : $"Payment rejected by {User.Identity.Name}: {NormalizeDecisionReason(reason)}"
-        });
+        LabWireCommands.Approval(db, bankId, wire, User.Identity!.Name!, approve, NormalizeDecisionReason(reason));
         try
         {
             await db.SaveChangesAsync(token);
@@ -568,22 +556,7 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
             && x.BankId == bankId && x.Status == WireStatus.PendingComplianceReview, token);
         if (wire is null) return NotFound();
 
-        wire.ComplianceStatus = clear ? "ClearedByOfficer" : "Rejected";
-        wire.ComplianceReason = clear ? NormalizeDecisionReason(reason)
-            : NormalizeDecisionReason(reason);
-        wire.ComplianceReviewedBy = User.Identity!.Name;
-        wire.ComplianceReviewedDate = DateTimeOffset.UtcNow;
-        WireWorkflow.Transition(wire, clear ? WireStatus.Created : WireStatus.Rejected);
-        db.WireEvents.Add(new WireEvent
-        {
-            WireTransferId = wire.Id,
-            EventType = clear ? "ComplianceCleared" : "ComplianceRejected",
-            Description = $"Compliance officer {User.Identity.Name} "
-                + (clear ? "cleared the review hit" : "rejected the payment")
-                + $": {wire.ComplianceReason}"
-        });
-        if (clear)
-            db.OutboxMessages.Add(Outbox.Message(Queues.WireCreated, new WireCreated(wire.Id), bankId));
+        LabWireCommands.Compliance(db, bankId, wire, User.Identity!.Name!, clear, NormalizeDecisionReason(reason));
         try { await db.SaveChangesAsync(token); }
         catch (DbUpdateConcurrencyException)
         {

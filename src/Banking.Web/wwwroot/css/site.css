@@ -836,3 +836,33 @@ body { -webkit-font-smoothing: antialiased; }
     #shared-clock svg { display:none; }
     .workspace-header-actions:has(#shared-clock) { gap:5px; }
 }
+
+.journey-track { list-style:none; padding:0; position:relative; margin:0; }
+.journey-track::before { content:""; position:absolute; inset:1.4rem auto 1.4rem 1rem; border-left:2px solid #b7ccc9; }
+.journey-step > summary { display:grid; grid-template-columns:2rem 1fr auto 1rem; align-items:center; gap:.75rem; padding:.55rem 0; cursor:pointer; }
+.journey-step > summary::after { content:"+"; font-size:1.25rem; }
+.journey-step[open] > summary::after { content:"−"; }
+.journey-step > summary span:first-child { position:relative; display:grid; place-items:center; height:2rem; border-radius:50%; background:#eef2f5; color:#36485d; font-weight:700; }
+.journey-step[data-state="Complete"] > summary span:first-child { background:#d5f4e7; color:#135642; }
+.journey-step[data-state="Pending"] > summary span:first-child { background:#fff0c9; color:#89500b; }
+.journey-step:is([data-state="Rejected"],[data-state="Returned"],[data-state="Review"]) > summary span:first-child { background:#ffe4de; color:#902921; }
+.journey-body { margin:0 0 .75rem 2.75rem; padding:1rem; border:1px solid #ccdcd9; border-radius:.8rem; overflow-wrap:anywhere; }
+.journey-evidence summary { padding:.6rem 0; cursor:pointer; font-weight:600; }
+.journey-evidence pre { max-height:20rem; overflow:auto; }
+.treasury-window { border-top:1px solid #cddbd9; }
+.treasury-window summary { display:grid; grid-template-columns:1rem 1.3fr 1.5fr 1fr 1fr; gap:1rem; align-items:center; padding:1rem 0; cursor:pointer; }
+.treasury-window summary::before { content:"+"; }
+.treasury-window[open] summary::before { content:"−"; }
+.treasury-bar { position:relative; height:.6rem; background:#dce9e6; border-radius:1rem; }
+.treasury-bar i { position:absolute; top:-.5rem; height:1.6rem; border-left:2px dashed #85521a; }
+.treasury-bar b { position:absolute; top:50%; transform:translate(-50%,-50%); width:.9rem; height:.9rem; border-radius:50%; background:#116a60; }
+@media(max-width:1000px) {
+    .treasury-window summary { grid-template-columns:1rem 1fr; }
+    .treasury-window summary > * { grid-column:2; }
+}
+@media(max-width:600px) {
+    .journey-step > summary { grid-template-columns:2rem 1fr 1rem; row-gap:0; }
+    .journey-step > summary span:last-child { grid-column:2; font-size:.85rem; }
+    .journey-step > summary::after { grid-column:3; grid-row:1; }
+    .journey-body { margin-left:1.6rem; padding:.75rem; }
+}

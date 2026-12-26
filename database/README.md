@@ -222,3 +222,7 @@ Drain old operator result messages before upgrading. The new consumer waits for 
 durable operator decision before acknowledging it. Investigate any legacy files
 already in SentToOperator with no durable decision. Re-deliver their original
 outbound file using the upgraded operator only after checking settlement evidence.
+
+## Hands-free lab
+
+The startup runner embeds `tables/055_LabAutomation.sql`. The equivalent forward migration is `migrations/202612262100_lab_automation.sql`. No profiles or role grants are seeded. One profile per bank stores role modes, daily limits, restart state, clock consent, next poll and lease owner. The append-only application history in `LabDecisions` includes the unique bank and action key used to deduplicate slots, proposals, decisions and takeovers. Keep this history when switching back to manual operation. See [the operator guide](../docs/automation.md).

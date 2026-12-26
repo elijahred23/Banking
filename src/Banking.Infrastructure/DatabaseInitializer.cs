@@ -43,20 +43,7 @@ internal static class DatabaseInitializer
     private static async Task EnsureNetworkBanksAsync(BankingDbContext db, CancellationToken token)
     {
         // Explicitly synthetic identities; never replace existing participants or balances.
-        var desired = new[] {
-            ("Central Oklahoma Bank", "990000001", "LABBANKA", "COBAUS44XXX", 5_000_000m),
-            ("First Prairie Bank", "990000002", "LABBANKB", "FPBAUS44XXX", 3_000_000m),
-            ("Red River Network Bank", "990000003", "LABBANKC", "RRNBUS44XXX", 2_500_000m),
-            ("Heartland Trust Bank", "990000004", "LABBANKD", "HTBAUS44XXX", 7_000_000m),
-            ("Community Savings Bank", "990000005", "LABBANKE", "CSBAUS44XXX", 1_500_000m)
-        };
-        foreach (var (name, routing, participant, bic, balance) in desired)
-        {
-            if (await db.Banks.AnyAsync(x => x.RoutingNumber == routing, token)) continue;
-            var bank = Bank(name, routing, participant, balance, 100_000m);
-            bank.Bic = bic;
-            db.Banks.Add(bank);
-        }
+        await LabRoster.ReconcileAsync(db, true, token);
         await db.SaveChangesAsync(token);
     }
 
@@ -125,7 +112,7 @@ internal static class DatabaseInitializer
         Customers = [SampleCustomer(routing, balance)]
     };
 
-    private static Bank Bank(string name, string routing, string participant, decimal balance,
+    internal static Bank Bank(string name, string routing, string participant, decimal balance,
         decimal customerBalance) => new()
     {
         Name = name, RoutingNumber = routing, FedParticipantId = participant,

@@ -1,0 +1,96 @@
+@model Banking.Web.Controllers.AutomationPage
+@{
+    ViewData["Title"] = "Automation";
+    var p = Model.Profile;
+    var grants = new Dictionary<string,int> {
+        [BankSecurity.PaymentCreator] = p.Maker, [BankSecurity.PaymentApprover] = p.Approver,
+        [BankSecurity.ComplianceOfficer] = p.Compliance, [BankSecurity.NetworkOperator] = p.Network,
+        [BankSecurity.Operations] = p.Operations };
+    string[] modes = ["Manual", "Suggest", "Automatic"];
+    var ops = User.IsInRole(BankSecurity.Operations);
+}
+<h1>Run automatically</h1>
+<p>Learning simulation &middot; <strong>@p.State</strong> &middot; @p.Rail &middot; @(p.Continuous ? "Continuous" : "Run one day") &middot; Lab date @p.Day</p>
+<p>Enable each role at this bank. Start at least two US banks with automatic network participation and operations. Running and draining profiles resume on startup. Pause and emergency stop leave committed messages and settlement workers running. Emergency stop requires a new start.</p>
+<h2>Full lab permissions</h2>
+<p>Each persona can change its own grant. Manual reserves decisions for people. Suggest records proposals only. Automatic network participation checks the fictional seed roster and provisions missing seed banks. Conflicts are excluded.</p>
+@foreach (var grant in grants)
+{
+    <form class="d-flex gap-2 align-items-center mb-2" asp-action="Grant" method="post">
+        <input name="role" type="hidden" value="@grant.Key" />
+        <label for="@grant.Key">@grant.Key</label>
+        <select id="@grant.Key" name="mode" disabled="@(!User.IsInRole(grant.Key))">
+            @for (var n = 0; n < modes.Length; n++)
+            {
+                <option value="@n" selected="@(grant.Value == n)">@modes[n]</option>
+            }
+        </select>
+        @if (User.IsInRole(grant.Key)) { <button class="btn btn-outline-primary">Save grant</button> }
+    </form>
+}
+@if (ops)
+{
+    var missing = grants.Where(x => x.Value != LabPolicy.Automatic).Select(x => x.Key).ToList();
+    <form method="post" asp-action="Control" class="mb-3">
+        <button class="btn btn-primary" name="command" value="Full" disabled="@(missing.Count != 0)">Run Full lab</button>
+        <span>One day &middot; Three Fedwires &middot; No human work</span>
+        @if (missing.Count > 0) { <p>Automatic grants required for @string.Join(", ", missing).</p> }
+    </form>
+    <h2>Schedule</h2>
+    <form asp-action="Control" method="post" class="d-flex flex-wrap gap-3 align-items-end mb-3">
+        <label>Rail <select name="rail">
+            <option>Fedwire</option><option selected="@(p.Rail == "FedNow")">FedNow</option><option selected="@(p.Rail == "ACH")">ACH</option>
+        </select></label>
+        <label>Scenario <select name="scenario">
+            @foreach (var choice in new[] { "Normal", "Cycle", "FalsePositive", "Confirmed", "Duplicate", "OutOfOrder", "Delay", "Reject", "Return", "Correction", "FileReject" })
+            { <option selected="@(choice == p.Scenario)">@choice</option> }
+        </select></label>
+        <label>Seed <input name="seed" type="number" value="@p.Seed" required /></label>
+        <label>Seconds per tick <input name="seconds" type="number" min="2" max="3600" value="@p.Seconds" required /></label>
+        <label>Daily items <input name="count" type="number" min="1" max="500" value="@p.DailyCount" required /></label>
+        <label>Daily USD <input name="value" type="number" step=".01" min="1" max="1000000" value="@p.DailyValue" required /></label>
+        <label>Transient retries <input name="retries" type="number" min="0" max="8" value="@p.RetryLimit" required /></label>
+        <label>Pending <input name="pending" type="number" min="1" max="5" value="@p.Pending" required /></label>
+        <label><input name="humans" type="checkbox" value="true" checked="@(p.HumanSince != null)" /> Include newly submitted human Fedwires up to $250</label>
+        <label>Duration <select name="continuous"><option value="false">Run one day</option><option value="true" selected="@p.Continuous">Continuous</option></select></label>
+        <button class="btn btn-primary" name="command" value="Start">Save and start</button>
+    </form>
+    <p>Fedwire and FedNow cycles repeat normal, false positive and confirmed match. For ACH payroll choose Normal, Return, Correction or FileReject and allow up to $2,400 per entry. Continuous uses the shared lab date. Use Operations for manual time changes.</p>
+    <form method="post" asp-action="Clock" class="mb-3">
+        <label>Shared clock horizon in hours <input name="hours" type="number" min="0" max="744" value="0" /></label>
+        <button>Authorize time advance (0 revokes)</button>
+        <p>Granted until @(p.ClockUntil?.ToString("u") ?? "disabled"). All banks must authorize and run automatic operations. This changes time for every bank.</p>
+    </form>
+    <form method="post" asp-action="Control" class="d-flex gap-2 mb-4">
+        @if (p.State is "Running" or "Draining") { <button name="command" value="Pause">Pause</button> }
+        @if (p.State is "Paused" or "PausedDrain") { <button name="command" value="Resume">Resume</button> }
+        @if (p.State == "Running") { <button name="command" value="Drain">Stop generation and drain</button> }
+        <button name="command" value="Emergency" class="btn btn-danger">Emergency stop</button>
+    </form>
+}
+<section id="automation-history" aria-live="polite">
+    <h2>Recent decisions</h2>
+    <p>Wire items in the last 100 decisions &middot; Delivered @Model.Delivered &middot; Accepted @Model.Accepted &middot; Settled @Model.Settled &middot; Beneficiaries posted @Model.Posted</p>
+    <div class="table-responsive"><table class="table">
+        <thead><tr><th>UTC</th><th>Actor</th><th>Action</th><th>Evidence</th><th>Current state</th></tr></thead>
+        <tbody>
+        @foreach (var row in Model.History)
+        {
+            <tr><td>@row.At.UtcDateTime.ToString("u")</td><td>@row.Actor</td><td>@row.Step @row.Before &rarr; @row.After</td>
+                <td>@row.Reason</td><td>
+                @if (row.ItemId is Guid id && Model.States.TryGetValue(id, out var status))
+                {
+                    <a asp-controller="@(row.Rail == "ACH" ? "Ach" : "Wires")" asp-action="Details" asp-route-id="@id">@row.Rail &middot; @status.Status</a>
+                    <div>@status.Attention.Title &middot; @status.Attention.Owner</div>
+                    <small>Age @((int)(DateTimeOffset.UtcNow - status.Since).TotalMinutes) min &middot; @status.Attention.Action</small>
+                    @if (ops && row.Step != "Takeover")
+                    {
+                        <form asp-action="Takeover" method="post"><button name="id" value="@id">Take ownership</button></form>
+                    }
+                }
+                </td></tr>
+        }
+        </tbody>
+    </table></div>
+</section>
+@section Scripts { <script src="~/js/automation.js" asp-append-version="true"></script> }

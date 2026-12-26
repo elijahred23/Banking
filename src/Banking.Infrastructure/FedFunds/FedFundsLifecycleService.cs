@@ -17,13 +17,20 @@ public sealed partial class FedFundsTradeService : IFedFundsAccrualService
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var ids = await db.FedFundsTrades.Where(x => (bankId == null || x.LenderBankId == bankId || x.BorrowerBankId == bankId)
-            && (x.Status == FedFundsTradeStatus.FundingPending
+            && (x.Status == FedFundsTradeStatus.PendingApprovals && x.Events.Any(e => e.EventType == FedFundsMarket.Marker)
+                && x.Approvals.Any(a => a.BankId == x.ProposalBankId && a.Approved)
+            || x.Status == FedFundsTradeStatus.FundingPending
             || x.Status == FedFundsTradeStatus.Active || x.Status == FedFundsTradeStatus.MaturityDue
             || x.Status == FedFundsTradeStatus.Overdue)).Select(x => x.Id).ToListAsync(ct);
         foreach (var id in ids)
             await Transaction(async context => {
                 var trade = await Trades(context).SingleAsync(x => x.Id == id, ct);
                 var today = await Today(context, ct);
+                if (trade.Status == FedFundsTradeStatus.PendingApprovals)
+                {
+                    await ReviewMarketTrade(context, trade, ct);
+                    return true;
+                }
                 await ReconcilePayments(context, trade, ct);
                 if (trade.Status == FedFundsTradeStatus.FundingPending)
                     await SubmitFunding(context, trade, today, "treasury-worker", ct);

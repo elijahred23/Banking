@@ -6,6 +6,13 @@
         ? "pacs.009" : "pacs.008";
     string[] dedicatedWorkflowTypes = ["pain.013", "pain.014", "camt.052", "camt.060", "admi.004", "admi.011"];
 }
+@if (User.IsInRole(BankSecurity.Operations) && wire.Rail is PaymentRail.Fedwire or PaymentRail.FedNow
+    && wire.Status is WireStatus.PendingApproval or WireStatus.PendingComplianceReview or WireStatus.Received)
+{
+    <form method="post" asp-controller="Automation" asp-action="Takeover">
+        <button class="btn btn-outline-secondary" name="id" value="@wire.Id">Reserve for manual processing</button>
+    </form>
+}
 <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
     <div>
         <div class="eyebrow">@wire.Direction @wire.Rail · @paymentMessageType</div>
@@ -42,7 +49,7 @@
         <h2 class="h5">Payment approval required</h2>
         <p class="text-secondary">Created by <strong>@(wire.CreatedBy ?? "legacy user")</strong>. No ISO message has been sent and no funds have been held.</p>
         @if (User.IsInRole(BankSecurity.PaymentApprover)
-            && (User.HasAllPermissions() || !string.Equals(wire.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase)))
+            && !string.Equals(wire.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase))
         {
             <div class="d-flex flex-wrap gap-2">
                 <form asp-action="DecideApproval" method="post">
@@ -90,6 +97,7 @@
     </section>
 }
 
+@await Component.InvokeAsync("PaymentJourney", new { journey = PaymentJourney.Wire(Model) })
 <div class="row g-4">
     <div class="col-xl-7">
         @if (Model.Route is { } route)

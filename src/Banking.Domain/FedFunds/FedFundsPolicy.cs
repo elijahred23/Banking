@@ -57,4 +57,5 @@ public sealed class FedFundsOptions
 {
     public decimal ReferenceRate { get; set; } = 4.50m;
     public DateOnly[] Holidays { get; set; } = [];
+    public string[]? AutomatedRoutingNumbers { get; set; }
 }

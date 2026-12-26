@@ -161,20 +161,7 @@ public sealed class OperationsController(
             && x.BankId == bankId && x.ReplayedDate == null, token);
         if (deadLetter is null) return NotFound();
 
-        var replay = new OutboxMessage
-        {
-            BankId = bankId,
-            Queue = deadLetter.Queue,
-            Payload = deadLetter.Payload
-        };
-        db.OutboxMessages.Add(replay);
-        deadLetter.ReplayedDate = DateTimeOffset.UtcNow;
-        deadLetter.ReplayOutboxMessageId = replay.Id;
-        if (deadLetter.ConsumerInboxMessageId is { } inboxId)
-        {
-            var inbox = await db.ConsumerInboxMessages.SingleOrDefaultAsync(x => x.Id == inboxId, token);
-            if (inbox is not null) inbox.CompletedDate ??= deadLetter.ReplayedDate;
-        }
+        await LabRecovery.QueueAsync(db, bankId, deadLetter, token);
         await db.SaveChangesAsync(token);
         TempData["Notice"] = $"Dead-letter message queued for replay to {deadLetter.Queue}.";
         return RedirectToAction(nameof(Index));

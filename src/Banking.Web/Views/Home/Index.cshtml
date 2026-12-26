@@ -7,6 +7,10 @@
     { <a class="btn btn-primary" asp-controller="Wires" asp-action="Create">Create a payment <span aria-hidden="true">↗</span></a> }
     else
     { <a class="btn btn-primary" asp-controller="Wires" asp-action="Index">Explore payment activity <span aria-hidden="true">↗</span></a> }
+    @if (User.IsInRole(BankSecurity.PaymentCreator))
+    {
+        <a class="btn btn-light" asp-controller="PaymentAdvisor" asp-action="Index">Compare payment rails</a>
+    }
     </div>
 </section>
 <div class="row g-3 mb-4 overview-metrics">

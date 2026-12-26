@@ -57,6 +57,7 @@ public sealed class RabbitMqMessageBus(IConfiguration configuration,
         CancellationToken cancellationToken)
     {
         await using var connection = await _factory.CreateConnectionAsync(cancellationToken);
+
         await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
         await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false,
             cancellationToken: cancellationToken);

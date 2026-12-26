@@ -1,0 +1,163 @@
+@model TreasuryDashboard
+@using System.Globalization
+@{
+    ViewData["Title"] = "Treasury command center";
+    var s = Model.Snapshot;
+    var f = Model.Forecast;
+    var plan = Model.Scenario;
+    var first = f.FirstBreach;
+    var min = Math.Min(f.Low, f.Target);
+    var max = Math.Max(f.Target, Math.Max(s.Cash, f.Windows.Select(w => w.Balance).DefaultIfEmpty(s.Cash).Max()));
+    string Position(decimal x) => ((x - min) * 100 / Math.Max(.0001m, max - min)).ToString("0.####", CultureInfo.InvariantCulture) + "%";
+    string Time(DateTimeOffset t) => $"{AchSchedule.Local(t):MMM d, h:mm tt} ET · {t.UtcDateTime:HH:mm} UTC";
+    var borrow = Model.Inputs.Side == FedFundsQuoteSide.Borrow;
+    var selected = Model.Plan.Where(x => x.Fits).Sum(x => x.Payment.Amount);
+}
+<div class="page-heading mb-3">
+    <div><div class="eyebrow">@s.Bank · Operations</div><h1>Treasury command center</h1>
+        <p>Lab snapshot @Time(s.Now) · Forecast through @s.Now.UtcDateTime.ToString("MMM d") at 24:00 UTC</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-outline-primary" asp-controller="Reserve" asp-action="Index">Reserve ledger</a>
+        <a class="btn btn-primary" asp-action="Index">Refresh snapshot</a>
+    </div>
+</div>
+<div asp-validation-summary="All" class="alert alert-danger" role="alert"></div>
+@if (f.Shortfall > 0)
+{
+    <section class="alert alert-warning" role="status">
+        <h2 class="h5">Projected liquidity shortfall</h2>
+        @if (first != null)
+        {
+            <p>At @Time(first.At), <strong>@first.Drivers</strong> would leave the bank
+                <strong>@((f.Target - first.Balance).ToString("C")) below target</strong> after projected inflows.</p>
+        }
+        else { <p>Current cash is already @((f.Target - f.Cash).ToString("C")) below target.</p> }
+        <p>To cover the deepest gap, arrange <strong>@f.Shortfall.ToString("C")</strong> before the first breach.
+            Estimated overnight cost at @Model.Inputs.Rate% is @Model.SuggestedCost.ToString("C").
+            Review correspondent funding and defer discretionary releases to avoid increasing the gap.</p>
+        <a href="#funding">Test funding</a> · <a href="#priority">Review pending payments</a>
+    </section>
+}
+else
+{
+    <div class="alert alert-success">Projected reserves stay at or above target. Up to <strong>@f.Surplus.ToString("C")</strong>
+        remains above the floor throughout the day. Stress-test incoming payments before lending.</div>
+}
+<div class="row g-3 mb-4">
+    @foreach (var metric in new[] { ("Current cash", f.Cash), ("Projected inflows", f.Incoming), ("Projected outflows", f.Outgoing),
+        ("Intraday low", f.Low), ("Minimum target", f.Target), ("End of day", f.Closing) })
+    {
+        <div class="col-sm-6 col-xl-4"><div class="metric h-100"><span>@metric.Item1</span><strong>@metric.Item2.ToString("C")</strong></div></div>
+    }
+</div>
+<section class="surface p-4 mb-4">
+    <div class="eyebrow">Intraday forecast · USD</div>
+    <h2 class="h4">Settlement windows</h2>
+    <p>Open a window to inspect payments. The dashed marker shows your minimum target. Equal timestamps are netted.</p>
+    @if (f.Windows.Length == 0) { <p>No outstanding movements are projected before the UTC close.</p> }
+    @foreach (var w in f.Windows)
+    {
+        <details class="treasury-window">
+            <summary>
+                <strong>@Time(w.At)</strong>
+                <span>In @w.In.ToString("C") · Out @w.Out.ToString("C")</span>
+                <span class="treasury-bar" aria-hidden="true"><i style="left:@Position(f.Target)"></i><b style="left:@Position(w.Balance)"></b></span>
+                <strong>@w.Balance.ToString("C") @(w.Balance < f.Target ? "· Below target" : "")</strong>
+            </summary>
+            <div class="table-responsive"><table class="table">
+                <thead><tr><th>Payment</th><th>Basis</th><th>Cash effect</th></tr></thead>
+                <tbody>
+                @foreach (var m in w.Items)
+                {
+                    var controller = m.Source.StartsWith("ACH") ? "Ach" : m.Source.StartsWith("Fed funds") ? "FedFunds"
+                        : m.Source.StartsWith("Check") ? "Check" : "Wires";
+                    <tr><td><a asp-controller="@controller" asp-action="Details" asp-route-id="@m.Id">@m.Source · @m.Id.ToString()[..8]</a></td>
+                        <td>@m.Basis @if (m.Due < s.Now) { <span> · overdue since @Time(m.Due)</span> }</td><td>@m.Delta.ToString("C")</td></tr>
+                }
+                </tbody>
+            </table></div>
+        </details>
+    }
+    <p class="mt-3">Fedwire daylight limit @s.DaylightLimit.ToString("C"). This credit is rail-specific and excluded from cash.
+        Projected closing cash above or below target <strong>@((f.Closing - f.Target).ToString("C"))</strong>.</p>
+    <details><summary>Forecast assumptions</summary>
+        <p>Scheduled ACH entries and returns use the operator clock. Incoming ACH is visible after distribution.
+            Released domestic wires, presented checks and due Fed funds obligations are modeled immediately.
+            The forecast assumes successful settlement. Pending approvals, undisclosed incoming wires, on-us payments and SWIFT correspondent positions are excluded.
+            Intraday sequencing within a window can require extra funds.</p>
+    </details>
+</section>
+<section class="surface p-4 mb-4" id="funding">
+    <div class="eyebrow">What if?</div>
+    <h2 class="h4">Funding and reserve plan</h2>
+    <p>These assumptions are saved for this bank in your session. A simulation never moves money or changes a payment queue.</p>
+    <form asp-action="Simulate" method="post" class="row g-3 mb-4">
+        <div class="col-md-4"><label asp-for="Inputs.Target">Minimum reserve (USD)</label>
+            <input asp-for="Inputs.Target" class="form-control" type="number" min="0" step=".0001" required /></div>
+        <div class="col-md-4"><label asp-for="Inputs.Side">Overnight Fed funds</label>
+            <select asp-for="Inputs.Side" asp-items="Html.GetEnumSelectList<FedFundsQuoteSide>()" class="form-select"></select></div>
+        <div class="col-md-4"><label asp-for="Inputs.Principal">Principal (USD)</label>
+            <input asp-for="Inputs.Principal" class="form-control" type="number" min="0" step=".0001" required /></div>
+        <div class="col-md-4"><label asp-for="Inputs.Rate">Annual rate (%)</label>
+            <input asp-for="Inputs.Rate" class="form-control" type="number" min="0" max="100" step=".00000001" required /></div>
+        <div class="col-md-4"><label asp-for="Inputs.Priority">Release priority</label>
+            <select asp-for="Inputs.Priority" class="form-select"><option value="Oldest">Oldest first</option>
+                <option value="Smallest">Smallest first</option><option value="Instant">FedNow first</option></select></div>
+        <div class="col-md-4 align-self-end"><input asp-for="Inputs.Stress" /> <label asp-for="Inputs.Stress">Delay all projected inflows past close</label></div>
+        <div><button class="btn btn-primary">Recalculate plan</button></div>
+    </form>
+    @if (!Model.CanFundToday)
+    {
+        <p class="alert alert-warning">The lab calendar or enforced Fedwire window blocks immediate funding. The proposed trade is excluded from today's scenario.</p>
+    }
+    <h3 class="h5">Scenario results</h3>
+    <p>@Model.Inputs.Side @Model.Inputs.Principal.ToString("C") · @Model.ValueDate.ToString("MMM d") to @Model.Maturity.ToString("MMM d") ·
+        ACT/360 @(borrow ? "cost" : "income") <strong>@Model.Interest.ToString("C4")</strong>.
+        Principal plus interest at maturity @((Model.Inputs.Principal + Model.Interest).ToString("C4")).</p>
+    <p>Assuming immediate funding when available, the low is <strong>@plan.Low.ToString("C")</strong>,
+        closing cash is <strong>@plan.Closing.ToString("C")</strong> and the remaining shortfall is <strong>@plan.Shortfall.ToString("C")</strong>.</p>
+    <p>Respondent balances net of holds total <strong>@s.CorrespondentAvailable.ToString("C")</strong>.
+        Review transfer eligibility separately. A correspondent book transfer alone does not replenish master-account cash.</p>
+    <div class="page-actions">
+        @{
+            var requested = Model.Inputs.Principal > 0 ? Model.Inputs.Principal : f.Shortfall;
+            var marketAmount = requested > 0 ? Math.Clamp(requested, FedFundsMarket.Minimum, FedFundsMarket.Maximum) : 250000m;
+        }
+        <a asp-controller="FedFunds" asp-action="TradeDesk" asp-route-amount="@marketAmount"
+           asp-route-borrow="@(Model.Inputs.Principal == 0 || borrow)" class="btn btn-outline-primary">
+            Compare @(Model.Inputs.Principal == 0 || borrow ? "borrowing" : "lending") quotes for @marketAmount.ToString("C")
+        </a>
+        <a asp-controller="FedFunds" asp-action="Index" class="btn btn-outline-primary">Outstanding trades</a>
+        <a asp-controller="Correspondent" asp-action="Index" class="btn btn-outline-primary">Correspondent funding</a>
+        @if (User.IsInRole(BankSecurity.PaymentCreator) && Model.Inputs.Principal > 0)
+        {
+            <a class="btn btn-primary" asp-controller="FedFunds" asp-action="Create" asp-route-plannedAmount="@Model.Inputs.Principal"
+                asp-route-plannedRate="@Model.Inputs.Rate" asp-route-borrowFunds="@(borrow.ToString())">Draft @Model.Inputs.Side proposal</a>
+        }
+    </div>
+    <small>Trades require a Maker, counterparty agreement, independent approvals and actual funding before cash changes.</small>
+</section>
+<section class="surface p-4" id="priority">
+    <div class="eyebrow">Payment prioritization</div>
+    <h2 class="h4">Unreleased domestic wires</h2>
+    <p>Allocate scenario headroom in priority order. Skip any payment that would breach the minimum.
+        Suggested releases total @selected.ToString("C"), leaving @((plan.Closing - selected).ToString("C")) at close.
+        Approvers must still review eligibility and cutoffs.</p>
+    @if (Model.Plan.Length == 0) { <p>No domestic wires await approval.</p> }
+    else
+    {
+        <div class="table-responsive"><table class="table">
+            <thead><tr><th>Priority</th><th>Wire</th><th>Amount</th><th>Recommendation</th><th>Remaining headroom</th></tr></thead>
+            <tbody>
+            @for (int i = 0; i < Model.Plan.Length; i++)
+            {
+                var row = Model.Plan[i];
+                <tr><td>@(i + 1)</td><td><a asp-controller="Wires" asp-action="Details" asp-route-id="@row.Payment.Id">@row.Payment.Rail · @row.Payment.Reference</a></td>
+                    <td>@row.Payment.Amount.ToString("C")</td><td>@(row.Fits ? "Review for release" : "Defer or fund first")</td>
+                    <td>@row.Remaining.ToString("C")</td></tr>
+            }
+            </tbody>
+        </table></div>
+    }
+</section>

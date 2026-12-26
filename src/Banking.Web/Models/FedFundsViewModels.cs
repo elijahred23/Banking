@@ -31,7 +31,12 @@ public sealed record FedFundsDashboardViewModel(Bank Bank, DateOnly BusinessDate
     IReadOnlyList<FedFundsPosition> Positions, IReadOnlyList<FedFundsCreditLine> CreditLines,
     IReadOnlyDictionary<Guid, string> BankNames, FedFundsLiquidity Liquidity);
 public sealed record FedFundsTradeDeskViewModel(Guid BankId, DateTimeOffset Now, decimal ReferenceRate,
-    IReadOnlyList<FedFundsQuote> Quotes, IReadOnlyDictionary<Guid, string> BankNames);
+    IReadOnlyList<FedFundsQuote> Quotes, IReadOnlyDictionary<Guid, string> BankNames,
+    decimal Amount, bool Borrow, DateOnly ValueDate, DateOnly Maturity, List<MarketOffer> Offers)
+{
+    public decimal Cost(decimal rate) => FedFundsInterestCalculator.Calculate(Amount, rate, ValueDate, Maturity);
+}
+public sealed record MarketReview(FedFundsTradeDeskViewModel Board, MarketOffer Offer, Guid RequestId);
 public sealed record FedFundsDetailsViewModel(Guid BankId, FedFundsTrade Trade,
     IReadOnlyDictionary<Guid, string> BankNames, IReadOnlyList<LedgerEntry> Journals,
     IReadOnlyDictionary<Guid, Guid> OwnWires);

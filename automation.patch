@@ -1,0 +1,1817 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -631,3 +631,7 @@
+ teaching files. Disputed returns are recorded for investigation without automatic
+ re-debits. Suspense resolution and end-of-day close are manual. A clock jump
+ creates one overdue recurring draft per active plan and never auto-approves it.
++
++### Hands-free lab
++
++Open **Simulation > Automation** to configure bank-specific role grants and run a fictional Fedwire or FedNow cycle, or ACH payroll. Automation starts disabled. Read the [operator guide and workflow coverage](docs/automation.md) before enabling shared time or human submissions.
+diff --git a/database/README.md b/database/README.md
+--- a/database/README.md
++++ b/database/README.md
+@@ -222,3 +222,7 @@
+ durable operator decision before acknowledging it. Investigate any legacy files
+ already in SentToOperator with no durable decision. Re-deliver their original
+ outbound file using the upgraded operator only after checking settlement evidence.
++
++## Hands-free lab
++
++The startup runner embeds `tables/055_LabAutomation.sql`. The equivalent forward migration is `migrations/202612262100_lab_automation.sql`. No profiles or role grants are seeded. One profile per bank stores role modes, daily limits, restart state, clock consent, next poll and lease owner. The append-only application history in `LabDecisions` includes the unique bank and action key used to deduplicate slots, proposals, decisions and takeovers. Keep this history when switching back to manual operation. See [the operator guide](../docs/automation.md).
+diff --git a/database/bootstrap.sql b/database/bootstrap.sql
+--- a/database/bootstrap.sql
++++ b/database/bootstrap.sql
+@@ -53,4 +53,6 @@
+ :r database/tables/053_Reserve.sql
+ :r database/tables/054_AchOperations.sql
+ 
++:r database/tables/055_LabAutomation.sql
++
+ PRINT 'BankingDb baseline schema is ready.';
+diff --git a/src/Banking.Infrastructure/Banking.Infrastructure.csproj b/src/Banking.Infrastructure/Banking.Infrastructure.csproj
+--- a/src/Banking.Infrastructure/Banking.Infrastructure.csproj
++++ b/src/Banking.Infrastructure/Banking.Infrastructure.csproj
+@@ -25,4 +25,5 @@
+ <ItemGroup><EmbeddedResource Include="../../database/tables/052_CorrespondentPlatform.sql" LogicalName="CorrespondentPlatform.sql" /></ItemGroup>
+   <ItemGroup><EmbeddedResource Include="../../database/tables/053_Reserve.sql" LogicalName="Reserve.sql" /></ItemGroup>
+   <ItemGroup><EmbeddedResource Include="../../database/tables/054_AchOperations.sql" LogicalName="AchOperations.sql" /></ItemGroup>
++  <ItemGroup><EmbeddedResource Include="../../database/tables/055_LabAutomation.sql" LogicalName="LabAutomation.sql" /></ItemGroup>
+ </Project>
+diff --git a/src/Banking.Infrastructure/BankingDbContext.cs b/src/Banking.Infrastructure/BankingDbContext.cs
+--- a/src/Banking.Infrastructure/BankingDbContext.cs
++++ b/src/Banking.Infrastructure/BankingDbContext.cs
+@@ -96,6 +96,14 @@
+ 
+     protected override void OnModelCreating(ModelBuilder modelBuilder)
+     {
++        modelBuilder.Entity<LabProfile>().ToTable("LabProfiles").HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId).OnDelete(DeleteBehavior.NoAction);
++        modelBuilder.Entity<LabProfile>().HasIndex(x => new { x.State, x.Due });
++        modelBuilder.Entity<LabDecision>().ToTable("LabDecisions").HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId).OnDelete(DeleteBehavior.NoAction);
++        modelBuilder.Entity<LabDecision>().HasIndex(x => new { x.BankId, x.Key }).IsUnique();
++        modelBuilder.Entity<LabDecision>().HasIndex(x => new { x.BankId, x.At });
++        modelBuilder.Entity<LabDecision>().HasIndex(x => new { x.Correlation });
++        modelBuilder.Entity<LabDecision>().HasIndex(x => new { x.ItemId });
++        modelBuilder.Entity<LabProfile>().Property(x => x.Revision).IsConcurrencyToken();
+         var reserve = modelBuilder.Entity<ReserveJournal>();
+         reserve.ToTable(t => t.HasCheckConstraint("CK_ReserveJournal", "Amount > 0 AND DebitBankId <> CreditBankId"));
+         reserve.Property(x => x.Rail).HasConversion<string>().HasMaxLength(24);
+@@ -179,6 +187,7 @@
+         modelBuilder.Entity<ConsumerInboxMessage>().HasIndex(x => new { x.BankId, x.CompletedDate });
+         modelBuilder.Entity<ConsumerInboxMessage>().HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId)
+             .OnDelete(DeleteBehavior.Restrict);
++        modelBuilder.Entity<DeadLetterMessage>().Property(x => x.ReplayedDate).IsConcurrencyToken();
+         modelBuilder.Entity<DeadLetterMessage>().HasIndex(x => new { x.BankId, x.ReplayedDate, x.FailedDate });
+         modelBuilder.Entity<DeadLetterMessage>().HasOne<Bank>().WithMany().HasForeignKey(x => x.BankId)
+             .OnDelete(DeleteBehavior.Restrict);
+diff --git a/src/Banking.Infrastructure/DatabaseInitializer.cs b/src/Banking.Infrastructure/DatabaseInitializer.cs
+--- a/src/Banking.Infrastructure/DatabaseInitializer.cs
++++ b/src/Banking.Infrastructure/DatabaseInitializer.cs
+@@ -43,20 +43,7 @@
+     private static async Task EnsureNetworkBanksAsync(BankingDbContext db, CancellationToken token)
+     {
+         // Explicitly synthetic identities; never replace existing participants or balances.
+-        var desired = new[] {
+-            ("Central Oklahoma Bank", "990000001", "LABBANKA", "COBAUS44XXX", 5_000_000m),
+-            ("First Prairie Bank", "990000002", "LABBANKB", "FPBAUS44XXX", 3_000_000m),
+-            ("Red River Network Bank", "990000003", "LABBANKC", "RRNBUS44XXX", 2_500_000m),
+-            ("Heartland Trust Bank", "990000004", "LABBANKD", "HTBAUS44XXX", 7_000_000m),
+-            ("Community Savings Bank", "990000005", "LABBANKE", "CSBAUS44XXX", 1_500_000m)
+-        };
+-        foreach (var (name, routing, participant, bic, balance) in desired)
+-        {
+-            if (await db.Banks.AnyAsync(x => x.RoutingNumber == routing, token)) continue;
+-            var bank = Bank(name, routing, participant, balance, 100_000m);
+-            bank.Bic = bic;
+-            db.Banks.Add(bank);
+-        }
++        await LabRoster.ReconcileAsync(db, true, token);
+         await db.SaveChangesAsync(token);
+     }
+ 
+@@ -125,7 +112,7 @@
+         Customers = [SampleCustomer(routing, balance)]
+     };
+ 
+-    private static Bank Bank(string name, string routing, string participant, decimal balance,
++    internal static Bank Bank(string name, string routing, string participant, decimal balance,
+         decimal customerBalance) => new()
+     {
+         Name = name, RoutingNumber = routing, FedParticipantId = participant,
+diff --git a/src/Banking.Infrastructure/IncomingWirePostingService.cs b/src/Banking.Infrastructure/IncomingWirePostingService.cs
+--- a/src/Banking.Infrastructure/IncomingWirePostingService.cs
++++ b/src/Banking.Infrastructure/IncomingWirePostingService.cs
+@@ -14,44 +14,48 @@
+         {
+             db.ChangeTracker.Clear();
+             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+-            var wire = await db.WireTransfers.SingleOrDefaultAsync(x => x.Id == wireId
+-                && x.BankId == bankId && x.ReceiverBankId == bankId
+-                && x.Direction == WireDirection.Incoming && x.Rail == PaymentRail.Fedwire, token);
+-            if (wire is null) return "Incoming wire was not found at this bank.";
+-            if (wire.Status == WireStatus.Completed) return null;
+-            if (wire.Status != WireStatus.Received || wire.TransferType != WireTransferType.CustomerCreditTransfer)
+-                return "This wire is not awaiting beneficiary posting.";
+-            if (!await db.FedSettlements.AnyAsync(x => x.CorrelationId == wire.CorrelationId && x.StatusCode == "ACSC", token))
+-                return "Final network settlement is required before beneficiary posting.";
+-            var account = await db.Accounts.Include(x => x.Customer).SingleOrDefaultAsync(x =>
+-                x.Customer.BankId == bankId && x.AccountNumber == wire.BeneficiaryAccountNumber, token);
+-            if (account is null || account.Status != AccountStatus.Open)
+-            {
+-                var reason = account is null ? "Beneficiary account was not found at this bank."
+-                    : "Beneficiary account is not open.";
+-                db.WireEvents.Add(new WireEvent { WireTransferId = wire.Id, EventType = "BeneficiaryException",
+-                    Description = $"{reason} Reviewed by {operatorName}. Network settlement remains final." });
+-                await db.SaveChangesAsync(token);
+-                await transaction.CommitAsync(token);
+-                return reason + " The settled payment remains in review.";
+-            }
+-            IncomingWirePostingPolicy.Post(wire, account, bankId);
+-            BalanceReceipts.Customer(db, bankId, wire.CorrelationId, wire.Rail, account, wire.Amount);
+-            var journal = Guid.NewGuid();
+-            db.LedgerEntries.AddBalanced(
+-                new LedgerEntry { JournalId = journal, WireTransferId = wire.Id,
+-                    AccountCode = $"FEDMASTER:{bankId:N}", AccountName = "Settlement cash",
+-                    Debit = wire.Amount, Description = "Debit settled incoming cash" },
+-                new LedgerEntry { JournalId = journal, WireTransferId = wire.Id,
+-                    AccountCode = $"CUSTOMER:{account.AccountNumber}", AccountName = "Customer deposits",
+-                    Credit = wire.Amount, Description = "Credit beneficiary deposit liability" });
+-            db.WireEvents.Add(new WireEvent { WireTransferId = wire.Id, EventType = "Posted",
+-                Description = $"Beneficiary credit posted by {operatorName}; network settlement remains final." });
+-            db.OutboxMessages.Add(Outbox.Message(Queues.WireIncomingReceived,
+-                new { wire.Id, wire.CorrelationId }, bankId));
++            var result = await PrepareAsync(db, bankId, wireId, operatorName, token);
+             await db.SaveChangesAsync(token);
+             await transaction.CommitAsync(token);
+-            return null;
++            return result;
+         });
+     }
++
++    public static async Task<string?> PrepareAsync(BankingDbContext db, Guid bankId, Guid wireId, string operatorName, CancellationToken token)
++    {
++        var wire = await db.WireTransfers.SingleOrDefaultAsync(x => x.Id == wireId
++            && x.BankId == bankId && x.ReceiverBankId == bankId
++            && x.Direction == WireDirection.Incoming && x.Rail == PaymentRail.Fedwire, token);
++        if (wire is null) return "Incoming wire was not found at this bank.";
++        if (wire.Status == WireStatus.Completed) return null;
++        if (wire.Status != WireStatus.Received || wire.TransferType != WireTransferType.CustomerCreditTransfer)
++            return "This wire is not awaiting beneficiary posting.";
++        if (!await db.FedSettlements.AnyAsync(x => x.CorrelationId == wire.CorrelationId && x.StatusCode == "ACSC", token))
++            return "Final network settlement is required before beneficiary posting.";
++        var account = await db.Accounts.Include(x => x.Customer).SingleOrDefaultAsync(x =>
++            x.Customer.BankId == bankId && x.AccountNumber == wire.BeneficiaryAccountNumber, token);
++        if (account is null || account.Status != AccountStatus.Open)
++        {
++            var reason = account is null ? "Beneficiary account was not found at this bank."
++                : "Beneficiary account is not open.";
++            db.WireEvents.Add(new WireEvent { WireTransferId = wire.Id, EventType = "BeneficiaryException",
++                Description = $"{reason} Reviewed by {operatorName}. Network settlement remains final." });
++            return reason + " The settled payment remains in review.";
++        }
++        IncomingWirePostingPolicy.Post(wire, account, bankId);
++        BalanceReceipts.Customer(db, bankId, wire.CorrelationId, wire.Rail, account, wire.Amount);
++        var journal = Guid.NewGuid();
++        db.LedgerEntries.AddBalanced(
++            new LedgerEntry { JournalId = journal, WireTransferId = wire.Id,
++                AccountCode = $"FEDMASTER:{bankId:N}", AccountName = "Settlement cash",
++                Debit = wire.Amount, Description = "Debit settled incoming cash" },
++            new LedgerEntry { JournalId = journal, WireTransferId = wire.Id,
++                AccountCode = $"CUSTOMER:{account.AccountNumber}", AccountName = "Customer deposits",
++                Credit = wire.Amount, Description = "Credit beneficiary deposit liability" });
++        db.WireEvents.Add(new WireEvent { WireTransferId = wire.Id, EventType = "Posted",
++            Description = $"Beneficiary credit posted by {operatorName}; network settlement remains final." });
++        db.OutboxMessages.Add(Outbox.Message(Queues.WireIncomingReceived,
++            new { wire.Id, wire.CorrelationId }, bankId));
++        return null;
++    }
+ }
+diff --git a/src/Banking.Infrastructure/LabSchemaUpgradeRunner.cs b/src/Banking.Infrastructure/LabSchemaUpgradeRunner.cs
+--- a/src/Banking.Infrastructure/LabSchemaUpgradeRunner.cs
++++ b/src/Banking.Infrastructure/LabSchemaUpgradeRunner.cs
+@@ -11,7 +11,7 @@
+     public async Task UpgradeAsync(BankingDbContext db, CancellationToken token = default)
+     {
+         await ApplyLabSchemaUpgradeAsync(db, token);
+-        foreach (var resource in new[] { "StudioSupport.sql", "StudioDays.sql", "StudioCampaigns.sql", "BankReportJobs.sql", "FedFunds.sql", "AccountStatements.sql", "CorrespondentPlatform.sql", "Reserve.sql", "AchOperations.sql" })
++        foreach (var resource in new[] { "StudioSupport.sql", "StudioDays.sql", "StudioCampaigns.sql", "BankReportJobs.sql", "FedFunds.sql", "AccountStatements.sql", "CorrespondentPlatform.sql", "Reserve.sql", "AchOperations.sql", "LabAutomation.sql" })
+         {
+             using var stream = typeof(LabSchemaUpgradeRunner).Assembly.GetManifestResourceStream(resource)!;
+             using var reader = new StreamReader(stream);
+diff --git a/src/Banking.Infrastructure/PaymentReconciliationService.cs b/src/Banking.Infrastructure/PaymentReconciliationService.cs
+--- a/src/Banking.Infrastructure/PaymentReconciliationService.cs
++++ b/src/Banking.Infrastructure/PaymentReconciliationService.cs
+@@ -27,6 +27,11 @@
+     public async Task<PaymentReconciliationResult> ReconcileAsync(Guid bankId, CancellationToken token)
+     {
+         await using var db = await dbFactory.CreateDbContextAsync(token);
++        return await ReconcileAsync(db, bankId, token);
++    }
++
++    public static async Task<PaymentReconciliationResult> ReconcileAsync(BankingDbContext db, Guid bankId, CancellationToken token)
++    {
+         var pendingOutbox = await db.OutboxMessages.CountAsync(x => x.BankId == bankId
+             && x.PublishedDate == null, token);
+         var deadLetters = await db.DeadLetterMessages.CountAsync(x => x.BankId == bankId
+diff --git a/src/Banking.Infrastructure/WireTrafficService.cs b/src/Banking.Infrastructure/WireTrafficService.cs
+--- a/src/Banking.Infrastructure/WireTrafficService.cs
++++ b/src/Banking.Infrastructure/WireTrafficService.cs
+@@ -36,7 +36,7 @@
+                 db.OutboxMessages.Add(Outbox.Message(Queues.WireCreated, new WireCreated(wire.Id), bankId));
+             }
+             var outstanding = await db.WireTransfers.CountAsync(x => x.BankId == bankId
+-                && x.CreatedBy == WireTraffic.Maker && x.Status != WireStatus.Settled
++                && (x.CreatedBy == WireTraffic.Maker || x.CreatedBy == LabPolicy.Maker) && x.Status != WireStatus.Settled
+                 && x.Status != WireStatus.Rejected && x.Status != WireStatus.Returned, token);
+             if (settings?.RemainingRuns == 0) state.IsPaused = true;
+             if (!state.IsPaused && state.CurrentUtc <= now && outstanding < 5)
+diff --git a/src/Banking.Web/Controllers/OperationsController.cs b/src/Banking.Web/Controllers/OperationsController.cs
+--- a/src/Banking.Web/Controllers/OperationsController.cs
++++ b/src/Banking.Web/Controllers/OperationsController.cs
+@@ -161,20 +161,7 @@
+             && x.BankId == bankId && x.ReplayedDate == null, token);
+         if (deadLetter is null) return NotFound();
+ 
+-        var replay = new OutboxMessage
+-        {
+-            BankId = bankId,
+-            Queue = deadLetter.Queue,
+-            Payload = deadLetter.Payload
+-        };
+-        db.OutboxMessages.Add(replay);
+-        deadLetter.ReplayedDate = DateTimeOffset.UtcNow;
+-        deadLetter.ReplayOutboxMessageId = replay.Id;
+-        if (deadLetter.ConsumerInboxMessageId is { } inboxId)
+-        {
+-            var inbox = await db.ConsumerInboxMessages.SingleOrDefaultAsync(x => x.Id == inboxId, token);
+-            if (inbox is not null) inbox.CompletedDate ??= deadLetter.ReplayedDate;
+-        }
++        await LabRecovery.QueueAsync(db, bankId, deadLetter, token);
+         await db.SaveChangesAsync(token);
+         TempData["Notice"] = $"Dead-letter message queued for replay to {deadLetter.Queue}.";
+         return RedirectToAction(nameof(Index));
+diff --git a/src/Banking.Web/Controllers/WiresController.cs b/src/Banking.Web/Controllers/WiresController.cs
+--- a/src/Banking.Web/Controllers/WiresController.cs
++++ b/src/Banking.Web/Controllers/WiresController.cs
+@@ -497,7 +497,7 @@
+                 message = message with { XmlPayload = message.XmlPayload[..^12] };
+             return MessagePreview([message], WireVisualizationPolicy.Preview(wire, senderBank, receiverBank!, account));
+         }
+-        db.WireTransfers.Add(wire);
++        LabWireCommands.Submit(db, bankId, wire, account, senderBank, receiverBank!);
+         await db.SaveChangesAsync(token);
+         await LearningRunLinker.AttachAsync(HttpContext, db, bankId, "Wire", wire.Id, token);
+         TempData["Notice"] =
+@@ -521,25 +521,13 @@
+         }
+         var isSelfApproval = string.Equals(wire.CreatedBy, User.Identity!.Name,
+             StringComparison.OrdinalIgnoreCase);
+-        if (isSelfApproval && !User.HasAllPermissions())
++        if (isSelfApproval)
+         {
+             TempData["Error"] = "The payment creator cannot approve their own payment.";
+             return RedirectToAction(nameof(Details), new { id });
+         }
+ 
+-        wire.ApprovedBy = User.Identity.Name;
+-        wire.ApprovedDate = DateTimeOffset.UtcNow;
+-        WireWorkflow.Transition(wire, approve ? WireStatus.Created : WireStatus.Rejected);
+-        if (approve)
+-            db.OutboxMessages.Add(Outbox.Message(Queues.WireCreated, new WireCreated(wire.Id), bankId));
+-        db.WireEvents.Add(new WireEvent
+-        {
+-            WireTransferId = wire.Id,
+-            EventType = approve ? "Approved" : "ApprovalRejected",
+-            Description = approve
+-                ? $"Payment released by {User.Identity.Name} under dual control."
+-                : $"Payment rejected by {User.Identity.Name}: {NormalizeDecisionReason(reason)}"
+-        });
++        LabWireCommands.Approval(db, bankId, wire, User.Identity!.Name!, approve, NormalizeDecisionReason(reason));
+         try
+         {
+             await db.SaveChangesAsync(token);
+@@ -568,22 +556,7 @@
+             && x.BankId == bankId && x.Status == WireStatus.PendingComplianceReview, token);
+         if (wire is null) return NotFound();
+ 
+-        wire.ComplianceStatus = clear ? "ClearedByOfficer" : "Rejected";
+-        wire.ComplianceReason = clear ? NormalizeDecisionReason(reason)
+-            : NormalizeDecisionReason(reason);
+-        wire.ComplianceReviewedBy = User.Identity!.Name;
+-        wire.ComplianceReviewedDate = DateTimeOffset.UtcNow;
+-        WireWorkflow.Transition(wire, clear ? WireStatus.Created : WireStatus.Rejected);
+-        db.WireEvents.Add(new WireEvent
+-        {
+-            WireTransferId = wire.Id,
+-            EventType = clear ? "ComplianceCleared" : "ComplianceRejected",
+-            Description = $"Compliance officer {User.Identity.Name} "
+-                + (clear ? "cleared the review hit" : "rejected the payment")
+-                + $": {wire.ComplianceReason}"
+-        });
+-        if (clear)
+-            db.OutboxMessages.Add(Outbox.Message(Queues.WireCreated, new WireCreated(wire.Id), bankId));
++        LabWireCommands.Compliance(db, bankId, wire, User.Identity!.Name!, clear, NormalizeDecisionReason(reason));
+         try { await db.SaveChangesAsync(token); }
+         catch (DbUpdateConcurrencyException)
+         {
+diff --git a/src/Banking.Web/Program.cs b/src/Banking.Web/Program.cs
+--- a/src/Banking.Web/Program.cs
++++ b/src/Banking.Web/Program.cs
+@@ -11,6 +11,7 @@
+ builder.Services.AddSingleton<WireUpdateTracker>();
+ builder.Services.AddHostedService<WireUpdateBroadcaster>();
+ builder.Services.AddHostedService<OutboxPublisher>();
++builder.Services.AddHostedService<Banking.Web.LabCoordinator>();
+ builder.Services.AddHostedService<BankReportWorker>();
+ builder.Services.AddHostedService<StatementWorker>();
+ builder.Services.AddScoped<LearningEvidenceService>();
+diff --git a/src/Banking.Web/Views/Ach/Details.cshtml b/src/Banking.Web/Views/Ach/Details.cshtml
+--- a/src/Banking.Web/Views/Ach/Details.cshtml
++++ b/src/Banking.Web/Views/Ach/Details.cshtml
+@@ -5,6 +5,13 @@
+     <span class="badge text-bg-light align-self-start">@entry.Status</span>
+ </div>
+ <partial name="_AchNav" />
++@if (User.IsInRole(BankSecurity.Operations) && entry.OriginatingBankId == Model.Bank.Id
++    && entry.CreatedBy == LabPolicy.Maker && entry.Status == AchEntryStatus.PendingApproval)
++{
++    <form method="post" asp-controller="Automation" asp-action="Takeover">
++        <button class="btn btn-outline-secondary" name="id" value="@entry.Id">Reserve for manual processing</button>
++    </form>
++}
+ <partial name="_Processing" model="Model" />
+ <partial name="_PaymentAttention" model="PaymentAttentionPolicy.For(entry)" />
+ @if (entry.OriginatingBankId == Model.Bank.Id && entry.AchBatchId is Guid batchId)
+diff --git a/src/Banking.Web/Views/Shared/_AppNavigation.cshtml b/src/Banking.Web/Views/Shared/_AppNavigation.cshtml
+--- a/src/Banking.Web/Views/Shared/_AppNavigation.cshtml
++++ b/src/Banking.Web/Views/Shared/_AppNavigation.cshtml
+@@ -27,6 +27,7 @@
+     }
+     links.Add(("Treasury", "Statements & reconciliation", "Statements", "Index", "M4 3h16v18H4z M8 8h8 M8 12h8 M8 16h4"));
+     links.Add(("Treasury", "Fed funds & liquidity", "FedFunds", "Index", "M3 18h18 M5 18V9 M10 18V5 M15 18v-7 M20 18V3"));
++    links.Add(("Simulation", "Automation", "Automation", "Index", "M5 3v18l15-9z"));
+     links.Add(("Simulation", "Campaigns", "StudioCampaigns", "Index", "M4 3v19 M4 4h14l-3 5 3 5H4"));
+     links.AddRange(new[] {
+         ("Resources", "Learning center", "Learning", "Index", "M2 4h8l2 2 2-2h8v15h-8l-2 2-2-2H2z M12 6v15"),
+diff --git a/src/Banking.Web/Views/Wires/_WireDetails.cshtml b/src/Banking.Web/Views/Wires/_WireDetails.cshtml
+--- a/src/Banking.Web/Views/Wires/_WireDetails.cshtml
++++ b/src/Banking.Web/Views/Wires/_WireDetails.cshtml
+@@ -5,6 +5,13 @@
+     var paymentMessageType = wire.TransferType == WireTransferType.FinancialInstitutionCreditTransfer
+         ? "pacs.009" : "pacs.008";
+     string[] dedicatedWorkflowTypes = ["pain.013", "pain.014", "camt.052", "camt.060", "admi.004", "admi.011"];
++}
++@if (User.IsInRole(BankSecurity.Operations) && wire.Rail is PaymentRail.Fedwire or PaymentRail.FedNow
++    && wire.Status is WireStatus.PendingApproval or WireStatus.PendingComplianceReview or WireStatus.Received)
++{
++    <form method="post" asp-controller="Automation" asp-action="Takeover">
++        <button class="btn btn-outline-secondary" name="id" value="@wire.Id">Reserve for manual processing</button>
++    </form>
+ }
+ <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
+     <div>
+@@ -42,7 +49,7 @@
+         <h2 class="h5">Payment approval required</h2>
+         <p class="text-secondary">Created by <strong>@(wire.CreatedBy ?? "legacy user")</strong>. No ISO message has been sent and no funds have been held.</p>
+         @if (User.IsInRole(BankSecurity.PaymentApprover)
+-            && (User.HasAllPermissions() || !string.Equals(wire.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase)))
++            && !string.Equals(wire.CreatedBy, User.Identity?.Name, StringComparison.OrdinalIgnoreCase))
+         {
+             <div class="d-flex flex-wrap gap-2">
+                 <form asp-action="DecideApproval" method="post">
+diff --git a/database/migrations/202612262100_lab_automation.sql b/database/migrations/202612262100_lab_automation.sql
+new file mode 100644
+--- /dev/null
++++ b/database/migrations/202612262100_lab_automation.sql
+@@ -0,0 +1,58 @@
++IF OBJECT_ID(N'dbo.LabProfiles', N'U') IS NULL
++BEGIN
++    CREATE TABLE dbo.LabProfiles (
++        [BankId] uniqueidentifier NOT NULL CONSTRAINT PK_LabProfiles PRIMARY KEY,
++        [Maker] int NOT NULL,
++        [Approver] int NOT NULL,
++        [Compliance] int NOT NULL,
++        [Operations] int NOT NULL,
++        [Network] int NOT NULL,
++        [State] nvarchar(20) NOT NULL,
++        [Continuous] bit NOT NULL,
++        [HumanSince] datetimeoffset NULL,
++        [Seed] int NOT NULL,
++        [Seconds] int NOT NULL,
++        [DailyCount] int NOT NULL,
++        [DailyValue] decimal(19,4) NOT NULL,
++        [Pending] int NOT NULL,
++        [Rail] nvarchar(16) NOT NULL,
++        [Scenario] nvarchar(20) NOT NULL,
++        [Day] date NULL,
++        [Started] datetimeoffset NULL,
++        [Due] datetimeoffset NOT NULL,
++        [Lease] datetimeoffset NULL,
++        [Owner] uniqueidentifier NULL,
++        [ClockUntil] datetimeoffset NULL,
++        [RetryLimit] int NOT NULL,
++        [Failures] int NOT NULL,
++        [Revision] uniqueidentifier NOT NULL,
++        CONSTRAINT FK_LabProfiles_Banks_BankId FOREIGN KEY (BankId) REFERENCES dbo.Banks(Id)
++    );
++    CREATE INDEX IX_LabProfiles_State_Due ON dbo.LabProfiles([State], [Due]);
++END;
++IF OBJECT_ID(N'dbo.LabDecisions', N'U') IS NULL
++BEGIN
++    CREATE TABLE dbo.LabDecisions (
++        [Id] uniqueidentifier NOT NULL CONSTRAINT PK_LabDecisions PRIMARY KEY,
++        [BankId] uniqueidentifier NOT NULL,
++        [ItemId] uniqueidentifier NULL,
++        [Correlation] uniqueidentifier NULL,
++        [Key] nvarchar(180) NOT NULL,
++        [Actor] nvarchar(120) NOT NULL,
++        [Step] nvarchar(40) NOT NULL,
++        [Before] nvarchar(60) NOT NULL,
++        [After] nvarchar(60) NOT NULL,
++        [Reason] nvarchar(500) NOT NULL,
++        [At] datetimeoffset NOT NULL,
++        [Day] date NOT NULL,
++        [Amount] decimal(19,4) NOT NULL,
++        [Rail] nvarchar(16) NOT NULL,
++        [Policy] int NOT NULL,
++        [Attempt] int NOT NULL,
++        CONSTRAINT FK_LabDecisions_Banks_BankId FOREIGN KEY (BankId) REFERENCES dbo.Banks(Id)
++    );
++    CREATE UNIQUE INDEX IX_LabDecisions_BankId_Key ON dbo.LabDecisions([BankId], [Key]);
++    CREATE INDEX IX_LabDecisions_BankId_At ON dbo.LabDecisions([BankId], [At]);
++    CREATE INDEX IX_LabDecisions_Correlation ON dbo.LabDecisions([Correlation]);
++    CREATE INDEX IX_LabDecisions_ItemId ON dbo.LabDecisions([ItemId]);
++END;
+diff --git a/database/tables/055_LabAutomation.sql b/database/tables/055_LabAutomation.sql
+new file mode 100644
+--- /dev/null
++++ b/database/tables/055_LabAutomation.sql
+@@ -0,0 +1,58 @@
++IF OBJECT_ID(N'dbo.LabProfiles', N'U') IS NULL
++BEGIN
++    CREATE TABLE dbo.LabProfiles (
++        [BankId] uniqueidentifier NOT NULL CONSTRAINT PK_LabProfiles PRIMARY KEY,
++        [Maker] int NOT NULL,
++        [Approver] int NOT NULL,
++        [Compliance] int NOT NULL,
++        [Operations] int NOT NULL,
++        [Network] int NOT NULL,
++        [State] nvarchar(20) NOT NULL,
++        [Continuous] bit NOT NULL,
++        [HumanSince] datetimeoffset NULL,
++        [Seed] int NOT NULL,
++        [Seconds] int NOT NULL,
++        [DailyCount] int NOT NULL,
++        [DailyValue] decimal(19,4) NOT NULL,
++        [Pending] int NOT NULL,
++        [Rail] nvarchar(16) NOT NULL,
++        [Scenario] nvarchar(20) NOT NULL,
++        [Day] date NULL,
++        [Started] datetimeoffset NULL,
++        [Due] datetimeoffset NOT NULL,
++        [Lease] datetimeoffset NULL,
++        [Owner] uniqueidentifier NULL,
++        [ClockUntil] datetimeoffset NULL,
++        [RetryLimit] int NOT NULL,
++        [Failures] int NOT NULL,
++        [Revision] uniqueidentifier NOT NULL,
++        CONSTRAINT FK_LabProfiles_Banks_BankId FOREIGN KEY (BankId) REFERENCES dbo.Banks(Id)
++    );
++    CREATE INDEX IX_LabProfiles_State_Due ON dbo.LabProfiles([State], [Due]);
++END;
++IF OBJECT_ID(N'dbo.LabDecisions', N'U') IS NULL
++BEGIN
++    CREATE TABLE dbo.LabDecisions (
++        [Id] uniqueidentifier NOT NULL CONSTRAINT PK_LabDecisions PRIMARY KEY,
++        [BankId] uniqueidentifier NOT NULL,
++        [ItemId] uniqueidentifier NULL,
++        [Correlation] uniqueidentifier NULL,
++        [Key] nvarchar(180) NOT NULL,
++        [Actor] nvarchar(120) NOT NULL,
++        [Step] nvarchar(40) NOT NULL,
++        [Before] nvarchar(60) NOT NULL,
++        [After] nvarchar(60) NOT NULL,
++        [Reason] nvarchar(500) NOT NULL,
++        [At] datetimeoffset NOT NULL,
++        [Day] date NOT NULL,
++        [Amount] decimal(19,4) NOT NULL,
++        [Rail] nvarchar(16) NOT NULL,
++        [Policy] int NOT NULL,
++        [Attempt] int NOT NULL,
++        CONSTRAINT FK_LabDecisions_Banks_BankId FOREIGN KEY (BankId) REFERENCES dbo.Banks(Id)
++    );
++    CREATE UNIQUE INDEX IX_LabDecisions_BankId_Key ON dbo.LabDecisions([BankId], [Key]);
++    CREATE INDEX IX_LabDecisions_BankId_At ON dbo.LabDecisions([BankId], [At]);
++    CREATE INDEX IX_LabDecisions_Correlation ON dbo.LabDecisions([Correlation]);
++    CREATE INDEX IX_LabDecisions_ItemId ON dbo.LabDecisions([ItemId]);
++END;
+diff --git a/docs/automation.md b/docs/automation.md
+new file mode 100644
+--- /dev/null
++++ b/docs/automation.md
+@@ -0,0 +1,53 @@
++# Hands-free lab operator guide
++
++This is a learning simulator. It uses fictional accounts and local queue workers. No rail certification or external payment connectivity is implied.
++
++## First run
++
++1. Start SQL Server, RabbitMQ and the lab with `python run_all.py`. Check the worker logs. The web host runs the coordinator. The two independent traffic studios can remain paused.
++2. Open **Simulation > Automation** at Bankers Bank. Each authorized persona saves its own mode. Manual withholds automation, Suggest records a proposal, and Automatic permits the corresponding workflow. NetworkOperator authorizes the fixed synthetic network roster. Operations controls the schedule, incoming posting, exception review and time consent.
++3. Repeat for First Oklahoma Bank. Select **Run Full lab** at each bank after all five roles are Automatic. The first bank waits for a participating receiver. The preset selects three Fedwires, ten seconds between ticks, a $750 daily ceiling and seed 42. Allow the worker chain to run. After setup there is no need to impersonate a user.
++4. The first outgoing wire is ordinary. The other two carry the fictional screening name. The recorded creation fixture determines whether to clear or reject. Unknown evidence stays on hold. Open a timeline item for its messages, events and accounting. Delivery, acceptance, settlement and beneficiary posting have individual counters. The receiving bank owns the incoming posting.
++5. FedNow uses its native ISO profile and checks sending and receiving capabilities, online status and funds. The existing worker handles incoming FedNow posting. For ACH choose ACH, Normal and sufficient daily value for payroll (up to $2,400 per item). Return, Correction and FileReject exercise downstream worker scenarios. The same bank-wide daily budgets apply across restarts and rail changes. Use a new banking date for a new daily budget.
++
++## Time and controls
++
++The scheduler uses wall time for polling, leases and backoff. The shared default clock supplies the business date. One-day generation drains on reaching its daily count or value or on a date change. A slot which cannot fit can wait for a larger budget. Continuous runs skip non-banking dates. For automatic time advance, every bank must have a running continuous profile, automatic Operations and an explicit unexpired clock grant. A bank can leave its maker Manual. Set a horizon of zero to revoke. The lowest bank ID coordinates the next banking date or timed ACH event after a minimum 30-second wait. Manual changes reset the wait. Otherwise advance time from Operations.
++
++A running or draining profile resumes after web restart. Pause freezes new decisions and Resume restores the prior mode. Drain stops generation while continuing review and posting. Emergency stop cancels automatic restart and shared time consent. A fresh start is required. None of these controls cancel committed outbox records, settlement work or independent studio schedules. Stop those schedules separately. Use Manual on each grant to withdraw authority.
++
++The optional human setting covers newly submitted outgoing customer Fedwires only. Existing human backlog, institution transfers, other rails and standalone simulator work stay outside this approver. Operations can reserve an item for manual processing from details or the timeline. A takeover persists across restarts. Review the item before responding manually.
++
++## Recovery
++
++Each bank has a 30-second SQL lease. A serializable transaction checks the current profile, enrollment and payment state before committing the decision, payment and outbox together. A crash before commit leaves the slot available after lease expiry. A crash after commit leaves publication to the ordinary dispatcher. Review the recorded outcome before considering a replay.
++
++The coordinator checks existing bank reconciliation at most once per minute after a balanced check. A discrepancy quarantines that bank and creates an operations case. Inspect the actual journal, holds and settlement evidence before restarting. The close snapshot is taken when generation reaches its budget and can include unfinished work. Use live details for later outcomes. Closing a case alone has no payment effect.
++
++Only the initial wire and ACH entry queues support automatic dead-letter replay. A recognized timeout, enrolled item, original pending processing state and remaining retry budget are required. Backoff starts at ten seconds. The original payload is preserved. Shared files, uncertain outcomes and other queues require manual review. The coordinator never fabricates an acceptance, reverses a journal to silence a mismatch or replenishes liquidity.
++
++## Command inventory
++
++| Workflow | Scope and authority | Required state and evidence | Retry boundary |
++| --- | --- | --- | --- |
++| Wires.Create / WireTraffic.Create | Origin maker | Eligible funded source, cross-bank destination, unique reference, PendingApproval | One generation key per date and slot |
++| Wires.DecideApproval | Origin approver | Pending outgoing, independent identity, Created or Rejected, event and release outbox on approval | Status concurrency check |
++| Wires.DecideCompliance | Origin compliance officer | Pending review, recorded screening evidence, disposition event and one requeue on clear | Unknown evidence opens one investigation |
++| Wires.PostIncoming | Receiving operations | Received customer wire, matching open account and ACSC, completed item and balanced journal | Serialized posting by wire ID |
++| ACH payroll | Origin maker and approver | PendingApproval then Entered, NACHA worker validation, file and operator response, posted or exception evidence | Entry release only, no shared-file replay |
++| Seed roster | Network operator | Fixed fictional identifiers match or missing participant created | Conflicting identifiers excluded |
++| Operations clock | Every affected bank | Shared consent, elapsed cutoff wait, earliest eligible event within horizon | Serialized clock row and unique milestone |
++| Operations replay | Owning bank operations | Unreplayed timeout, original state and item, new outbox linked to dead letter | Per-item budget and takeover check |
++
++## Remaining manual workflows
++
++| Workflow | Actor and eligibility | Evidence and exception to check |
++| --- | --- | --- |
++| SWIFT | Maker and independent approver with an authorized correspondent route | CBPR+ status, timeout or rejection, settlement and account journals |
++| Checks | Depository and paying bank operators before presentment and return cutoffs | Image cash letter, duplicate detection, provisional credit and return journal |
++| Requests for payment | Requesting maker and responding bank approver before expiry | Request response, decline or expired request, separate payment outcome |
++| Cancellation and investigation | Case-owning operations before the applicable rail deadline | Correlated response and any separate reversal, no automatic undo |
++| Correspondent and Fed Funds | Authorized counterparties under agreement and maturity terms | Matched positions, limit exceptions and due-date settlement entries |
++| Statements and reports | Bank operations at scheduled reporting close | Delivery history, trial balance and reconciliation findings |
++
++The independent studios retain their own schedules. The coordinator uses the studio phase titles and incident rules but does not drive a studio campaign. There is no automatic outage injection, shared-file replay or blanket case closure. Service readiness and recovery across process restarts still require a live SQL Server and RabbitMQ integration exercise.
+diff --git a/src/Banking.Domain/LabAutomation.cs b/src/Banking.Domain/LabAutomation.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Domain/LabAutomation.cs
+@@ -0,0 +1,97 @@
++using System.ComponentModel.DataAnnotations;
++using System.ComponentModel.DataAnnotations.Schema;
++
++namespace Banking.Domain;
++
++public sealed class LabProfile
++{
++    [Key] public Guid BankId { get; set; }
++    public int Maker { get; set; }
++    public int Approver { get; set; }
++    public int Compliance { get; set; }
++    public int Operations { get; set; }
++    public int Network { get; set; }
++    [MaxLength(20)] public string State { get; set; } = "Idle";
++    public bool Continuous { get; set; }
++    public DateTimeOffset? HumanSince { get; set; }
++    public int Seed { get; set; } = 42;
++    public int Seconds { get; set; } = 10;
++    public int DailyCount { get; set; } = 3;
++    [Column(TypeName = "decimal(19,4)")] public decimal DailyValue { get; set; } = 1000;
++    public int Pending { get; set; } = 5;
++    [MaxLength(16)] public string Rail { get; set; } = "Fedwire";
++    [MaxLength(20)] public string Scenario { get; set; } = "Cycle";
++    public DateOnly? Day { get; set; }
++    public DateTimeOffset? Started { get; set; }
++    public DateTimeOffset Due { get; set; }
++    public DateTimeOffset? Lease { get; set; }
++    public Guid? Owner { get; set; }
++    public DateTimeOffset? ClockUntil { get; set; }
++    public int RetryLimit { get; set; } = 3;
++    public int Failures { get; set; }
++    public Guid Revision { get; set; }
++}
++
++public sealed class LabDecision
++{
++    [Key] public Guid Id { get; set; } = Guid.NewGuid();
++    public Guid BankId { get; set; }
++    public Guid? ItemId { get; set; }
++    public Guid? Correlation { get; set; }
++    [MaxLength(180)] public string Key { get; set; } = "";
++    [MaxLength(120)] public string Actor { get; set; } = "";
++    [MaxLength(40)] public string Step { get; set; } = "";
++    [MaxLength(60)] public string Before { get; set; } = "";
++    [MaxLength(60)] public string After { get; set; } = "";
++    [MaxLength(500)] public string Reason { get; set; } = "";
++    public DateTimeOffset At { get; set; }
++    public DateOnly Day { get; set; }
++    [Column(TypeName = "decimal(19,4)")] public decimal Amount { get; set; }
++    [MaxLength(16)] public string Rail { get; set; } = "";
++    public int Policy { get; set; } = 1;
++    public int Attempt { get; set; } = 1;
++}
++
++public static class LabPolicy
++{
++    public const string Maker = "lab:v1:maker", Approver = "lab:v1:approver",
++        Compliance = "lab:v1:compliance", Operations = "lab:v1:operations";
++    public const int Manual = 0, Suggest = 1, Automatic = 2;
++
++    public static string Fixture(string scenario, int slot) => scenario == "Cycle"
++        ? new[] { "Normal", "FalsePositive", "Confirmed" }[slot % 3] : scenario;
++
++    public static bool? Screen(WireTransfer wire, LabDecision? creation)
++    {
++        if (creation is not { Step: "Generate", Actor: Maker, Policy: 1 }
++            || creation.BankId != wire.BankId || creation.ItemId != wire.Id
++            || creation.Correlation != wire.CorrelationId || wire.CreatedBy != Maker
++            || wire.Status != WireStatus.PendingComplianceReview || wire.ComplianceStatus != "ReviewRequired"
++            || wire.ComplianceReason?.Contains("Exact synthetic watchlist term: SANCTIONED", StringComparison.Ordinal) != true || wire.ReceiverName != "SANCTIONED PARTY (lab)")
++            return null;
++        return creation.Reason switch { "FalsePositive" => true, "Confirmed" => false, _ => null };
++    }
++
++    public static bool Eligible(LabProfile p, WireTransfer wire, bool enrolled) =>
++        wire.BankId == p.BankId && wire.SenderBankId == p.BankId && wire.Direction == WireDirection.Outgoing
++        && (wire.Rail == PaymentRail.Fedwire || wire.Rail == PaymentRail.FedNow && wire.CreatedBy == Maker)
++        && wire.TransferType == WireTransferType.CustomerCreditTransfer
++        && !string.IsNullOrWhiteSpace(wire.CreatedBy)
++        && !string.Equals(wire.CreatedBy, Approver, StringComparison.OrdinalIgnoreCase)
++        && (wire.CreatedBy == Maker ? enrolled : wire.CreatedBy != WireTraffic.Maker
++            && p.HumanSince is { } since && wire.CreatedDate >= since && wire.CreatedDate >= p.Started);
++
++    public static bool CanSend(Bank bank, decimal amount, PaymentRail rail) => rail switch
++    {
++        PaymentRail.Fedwire => PaymentRiskPolicy.WithinFedwireLiquidity(bank, amount),
++        PaymentRail.FedNow => bank.FedNowEnabled && bank.FedNowSendEnabled && bank.MasterAccountBalance >= amount
++            && amount <= FedNowProfile.CustomerCreditTransferLimit,
++        _ => false
++    };
++
++    public static bool CanReceive(Bank bank, PaymentRail rail) => rail == PaymentRail.Fedwire
++        || rail == PaymentRail.FedNow && bank.FedNowEnabled && bank.FedNowReceiveEnabled && bank.FedNowOnline;
++
++    public static bool Fits(LabProfile p, int count, decimal used, decimal amount) =>
++        count < p.DailyCount && amount > 0 && amount <= p.DailyValue - used;
++}
+diff --git a/src/Banking.Infrastructure/LabLease.cs b/src/Banking.Infrastructure/LabLease.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Infrastructure/LabLease.cs
+@@ -0,0 +1,18 @@
++using Banking.Domain;
++using Microsoft.EntityFrameworkCore;
++
++namespace Banking.Infrastructure;
++
++public static class LabLease
++{
++    public static IQueryable<LabProfile> Due(BankingDbContext db, DateTimeOffset now) =>
++        db.Set<LabProfile>().Where(p => (p.State == "Running" || p.State == "Draining")
++            && p.Due <= now && (p.Lease == null || p.Lease <= now));
++
++    public static async Task<bool> ClaimAsync(BankingDbContext db, Guid bank, Guid owner, CancellationToken token)
++    {
++        var now = DateTimeOffset.UtcNow;
++        return await Due(db, now).Where(p => p.BankId == bank).ExecuteUpdateAsync(set => set
++            .SetProperty(p => p.Owner, owner).SetProperty(p => p.Lease, now.AddSeconds(30)), token) == 1;
++    }
++}
+diff --git a/src/Banking.Infrastructure/LabRoster.cs b/src/Banking.Infrastructure/LabRoster.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Infrastructure/LabRoster.cs
+@@ -0,0 +1,37 @@
++using Microsoft.EntityFrameworkCore;
++
++namespace Banking.Infrastructure;
++
++public sealed record LabRoster(int Missing, IReadOnlyList<Guid> Conflicts)
++{
++    public static async Task<LabRoster> ReconcileAsync(BankingDbContext db, bool provision, CancellationToken token)
++    {
++        var missing = 0;
++        var conflicts = new List<Guid>();
++        var desired = new[] {
++            ("Central Oklahoma Bank", "990000001", "LABBANKA", "COBAUS44XXX", 5_000_000m),
++            ("First Prairie Bank", "990000002", "LABBANKB", "FPBAUS44XXX", 3_000_000m),
++            ("Red River Network Bank", "990000003", "LABBANKC", "RRNBUS44XXX", 2_500_000m),
++            ("Heartland Trust Bank", "990000004", "LABBANKD", "HTBAUS44XXX", 7_000_000m),
++            ("Community Savings Bank", "990000005", "LABBANKE", "CSBAUS44XXX", 1_500_000m)
++        };
++        foreach (var (name, routing, participant, bic, balance) in desired)
++        {
++            var matches = await db.Banks.AsNoTracking().Where(x => x.RoutingNumber == routing ||
++                x.FedParticipantId == participant || x.Bic == bic).ToListAsync(token);
++            if (matches.Count > 0)
++            {
++                if (matches.Count != 1 || matches[0].RoutingNumber != routing || matches[0].FedParticipantId != participant
++                    || matches[0].Bic != bic || matches[0].CountryCode != "US")
++                    conflicts.AddRange(matches.Select(x => x.Id));
++                continue;
++            }
++            missing++;
++            if (!provision) continue;
++            var bank = DatabaseInitializer.Bank(name, routing, participant, balance, 100_000m);
++            bank.Bic = bic;
++            db.Banks.Add(bank);
++        }
++        return new LabRoster(missing, conflicts.Distinct().ToArray());
++    }
++}
+diff --git a/src/Banking.Web/Controllers/AutomationController.cs b/src/Banking.Web/Controllers/AutomationController.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Web/Controllers/AutomationController.cs
+@@ -0,0 +1,176 @@
++using Banking.Domain;
++using Banking.Infrastructure;
++using Microsoft.AspNetCore.Authorization;
++using Microsoft.AspNetCore.Mvc;
++using Microsoft.EntityFrameworkCore;
++
++namespace Banking.Web.Controllers;
++
++public sealed record LabItem(string Status, DateTimeOffset Since, PaymentAttention Attention);
++public sealed record AutomationPage(LabProfile Profile, List<LabDecision> History, Dictionary<Guid, LabItem> States,
++    int Delivered, int Accepted, int Settled, int Posted);
++
++[Authorize, AutoValidateAntiforgeryToken]
++public sealed class AutomationController(IDbContextFactory<BankingDbContext> factory) : Controller
++{
++    [HttpGet]
++    public async Task<IActionResult> Index(CancellationToken token)
++    {
++        await using var db = await factory.CreateDbContextAsync(token);
++        var bank = await ActiveBank.ResolveAsync(HttpContext, db, token);
++        var p = await db.Set<LabProfile>().AsNoTracking().SingleOrDefaultAsync(x => x.BankId == bank, token)
++            ?? new LabProfile { BankId = bank };
++        var history = await db.Set<LabDecision>().Where(x => x.BankId == bank)
++            .OrderByDescending(x => x.At).ThenBy(x => x.Id).Take(100).ToListAsync(token);
++        var ids = history.Select(x => x.ItemId).ToArray();
++        var wires = await db.WireTransfers.AsNoTracking().Where(x => x.BankId == bank && ids.Contains(x.Id))
++            .Select(x => new
++            {
++                Wire = x,
++                Accepted = x.Events.Any(e => e.EventType == "AcceptedByFed"),
++                Delivered = db.MessageDeliveries.Any(e => e.WireTransferId == x.Id && e.Status == DeliveryStatus.Delivered)
++            }).ToListAsync(token);
++        var states = wires.ToDictionary(x => x.Wire.Id, x => new LabItem(x.Wire.Status.ToString(),
++            x.Wire.CreatedDate, PaymentAttentionPolicy.For(x.Wire)));
++        foreach (var a in await db.AchEntries.Where(x => x.OriginatingBankId == bank && ids.Contains(x.Id))
++            .AsNoTracking().ToListAsync(token)) states[a.Id] = new(a.Status.ToString(), a.CreatedDate, PaymentAttentionPolicy.For(a, p.Day));
++        var correlations = wires.Select(x => x.Wire.CorrelationId).ToArray();
++        var settled = await db.FedSettlements.CountAsync(x => correlations.Contains(x.CorrelationId) && x.StatusCode == "ACSC", token);
++        return View(new AutomationPage(p, history, states, wires.Count(x => x.Delivered), wires.Count(x => x.Accepted), settled,
++            wires.Count(x => x.Wire.Status == WireStatus.Completed)));
++    }
++
++    [HttpPost]
++    public Task<IActionResult> Grant(string role, int mode, CancellationToken token)
++    {
++        if (string.IsNullOrWhiteSpace(role) || !ModelState.IsValid || mode is < 0 or > 2) return Task.FromResult<IActionResult>(BadRequest());
++        if (!User.IsInRole(role)) return Task.FromResult<IActionResult>(Forbid());
++        return Change((p, _) =>
++        {
++            switch (role)
++            {
++                case BankSecurity.PaymentCreator: p.Maker = mode; break;
++                case BankSecurity.PaymentApprover: p.Approver = mode; break;
++                case BankSecurity.ComplianceOfficer: p.Compliance = mode; break;
++                case BankSecurity.Operations: p.Operations = mode; break;
++                case BankSecurity.NetworkOperator: p.Network = mode; break;
++                default: return false;
++            }
++            return true;
++        }, $"Grant {role} = {mode}", token);
++    }
++
++    [HttpPost, Authorize(Roles = BankSecurity.Operations)]
++    public async Task<IActionResult> Clock(int hours, CancellationToken token)
++    {
++        if (!ModelState.IsValid || hours is < 0 or > 744) return BadRequest();
++        await using var db = await factory.CreateDbContextAsync(token);
++        var clock = await db.SimulationStates.SingleAsync(x => x.Name == "default", token);
++        return await Change((p, _) =>
++        {
++            p.ClockUntil = hours == 0 ? null : clock.CurrentUtc.AddHours(hours);
++            return true;
++        }, $"Shared clock grant for {hours} lab hours", token);
++    }
++
++    [HttpPost, Authorize(Roles = BankSecurity.Operations)]
++    public Task<IActionResult> Control(string command, int seed, int seconds, int count, decimal value,
++        int pending, int retries, string? rail, string? scenario, bool humans, bool continuous, CancellationToken token) =>
++        Change((p, now) =>
++        {
++            switch (command)
++            {
++                case "Full":
++                    if (new[] { p.Maker, p.Approver, p.Compliance, p.Operations, p.Network }.Any(x => x != LabPolicy.Automatic))
++                        return false;
++                    rail = "Fedwire";
++                    scenario = "Cycle";
++                    count = 3;
++                    value = 750;
++                    pending = 5;
++                    seconds = 10;
++                    retries = 3;
++                    seed = 42;
++                    humans = false;
++                    continuous = false;
++                    goto case "Start";
++                case "Start":
++                    if (!ModelState.IsValid || seconds is < 2 or > 3600 || count is < 1 or > 500 ||
++                        retries is < 0 or > 8 || value is < 1 or > 1000000 || pending is < 1 or > 5 ||
++                        !(rail is "Fedwire" or "FedNow" && scenario is "Normal" or "Cycle" or "FalsePositive" or "Confirmed" or "Duplicate" or "OutOfOrder" or "Delay" or "Reject"
++                        || rail == "ACH" && scenario is "Normal" or "Return" or "Correction" or "FileReject"))
++                        return false;
++                    p.RetryLimit = retries;
++                    p.Failures = 0;
++                    p.Seed = seed;
++                    p.Seconds = seconds;
++                    p.DailyCount = count;
++                    p.DailyValue = value;
++                    p.Pending = pending;
++                    p.Rail = rail;
++                    p.Scenario = scenario;
++                    p.Started = now;
++                    p.Day = null;
++                    p.HumanSince = humans && rail == "Fedwire" ? now : null;
++                    p.Continuous = continuous;
++                    p.State = "Running";
++                    break;
++                case "Pause" when p.State is "Running" or "Draining":
++                    p.State = p.State == "Running" ? "Paused" : "PausedDrain";
++                    break;
++                case "Resume" when p.State is "Paused" or "PausedDrain":
++                    p.State = p.State == "Paused" ? "Running" : "Draining";
++                    break;
++                case "Drain" when p.State == "Running": p.State = "Draining"; p.HumanSince = null; break;
++                case "Emergency":
++                    p.State = "Stopped";
++                    p.ClockUntil = null;
++                    p.HumanSince = null;
++                    p.Continuous = false;
++                    break;
++                default: return false;
++            }
++            return true;
++        }, command, token);
++
++    [HttpPost, Authorize(Roles = BankSecurity.Operations)]
++    public async Task<IActionResult> Takeover(Guid id, CancellationToken token)
++    {
++        await using var db = await factory.CreateDbContextAsync(token);
++        var bank = await ActiveBank.ResolveAsync(HttpContext, db, token);
++        var wire = await db.WireTransfers.AnyAsync(x => x.BankId == bank && x.Id == id, token);
++        if (!wire && !await db.AchEntries.AnyAsync(x => x.OriginatingBankId == bank && x.Id == id, token))
++            return NotFound();
++        var key = $"take:{id}";
++        if (!await db.Set<LabDecision>().AnyAsync(x => x.BankId == bank && x.Key == key, token))
++        {
++            var now = DateTimeOffset.UtcNow;
++            db.Add(new LabDecision { BankId = bank, ItemId = id, Key = key, Step = "Takeover", At = now,
++                Day = DateOnly.FromDateTime(now.UtcDateTime), Rail = wire ? "Fedwire" : "ACH",
++                Actor = User.Identity!.Name!, Reason = "Reserved for manual processing" });
++            await db.SaveChangesAsync(token);
++        }
++        return RedirectToAction(nameof(Index));
++    }
++
++    private async Task<IActionResult> Change(Func<LabProfile, DateTimeOffset, bool> apply, string reason, CancellationToken token)
++    {
++        await using var db = await factory.CreateDbContextAsync(token);
++        var bank = await ActiveBank.ResolveAsync(HttpContext, db, token);
++        var p = await db.Set<LabProfile>().SingleOrDefaultAsync(x => x.BankId == bank, token);
++        if (p == null) db.Add(p = new LabProfile { BankId = bank });
++        var before = p.State;
++        var now = DateTimeOffset.UtcNow;
++        if (!apply(p, now)) return BadRequest("Check the run state, limits and scenario for this rail.");
++        p.Revision = Guid.NewGuid();
++        p.Owner = null;
++        p.Lease = null;
++        p.Due = now;
++        db.Add(new LabDecision { BankId = bank, Key = $"control:{p.Revision}", Actor = User.Identity!.Name!,
++            Step = "Control", Reason = reason, At = now, Day = DateOnly.FromDateTime(now.UtcDateTime),
++            Before = before, After = p.State, Rail = p.Rail });
++        try { await db.SaveChangesAsync(token); }
++        catch (DbUpdateConcurrencyException) { return Conflict("Profile changed. Reload before continuing."); }
++        return RedirectToAction(nameof(Index));
++    }
++}
+diff --git a/src/Banking.Web/LabClock.cs b/src/Banking.Web/LabClock.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Web/LabClock.cs
+@@ -0,0 +1,48 @@
++using Banking.Domain;
++using Banking.Infrastructure;
++using Microsoft.EntityFrameworkCore;
++
++namespace Banking.Web;
++
++internal static class LabClock
++{
++    // The lowest bank's expiring lease elects one writer. Manual advances use
++    // the same serializable default-state row and reset the wall-time gate.
++    internal static async Task TryAdvance(BankingDbContext db, LabProfile leader, SimulationState clock,
++        DateTimeOffset now, CancellationToken token)
++    {
++        if (clock.UpdatedDate > now.AddSeconds(-30)) return;
++        var profiles = await db.Set<LabProfile>().OrderBy(x => x.BankId).ToListAsync(token);
++        if (profiles[0].BankId != leader.BankId || profiles.Count != await db.Banks.CountAsync(token)
++            || profiles.Any(p => p.Operations != LabPolicy.Automatic || p.State != "Running"
++                || !p.Continuous || !(p.ClockUntil > clock.CurrentUtc))) return;
++        var date = DateOnly.FromDateTime(clock.CurrentUtc.UtcDateTime);
++        if (AchBusinessCalendar.IsBankingDay(date))
++        {
++            var closed = await db.Set<LabDecision>().Where(x => x.Key == $"phase:{date:yyyyMMdd}:3")
++                .Select(x => x.BankId).ToListAsync(token);
++            if (profiles.Any(x => x.Maker == LabPolicy.Automatic && !closed.Contains(x.BankId))) return;
++        }
++        if (await db.AchFlows.AnyAsync(f => f.Timed && (f.Stage == "Accepted" && f.DistributionDue <= clock.CurrentUtc
++            || f.Stage == "Distributed" && f.SettlementDue <= clock.CurrentUtc
++            || f.Stage == "Return scheduled" && f.ReturnDue <= clock.CurrentUtc), token)
++            || await db.AchEntries.AnyAsync(x => x.CreatedBy == LabPolicy.Maker &&
++                (x.Status == AchEntryStatus.Entered || x.Status == AchEntryStatus.Validated ||
++                 x.Status == AchEntryStatus.Batched && x.EffectiveEntryDate <= date ||
++                 x.Status == AchEntryStatus.SentToOperator), token)) return;
++
++        var next = LabClockPolicy.Next(clock.CurrentUtc, []);
++        foreach (var p in profiles)
++        {
++            var due = await SimulationStateService.NextAchEvent(db, p.BankId, clock.CurrentUtc, [], token);
++            if (due.At < next.At) next = due;
++        }
++        if (profiles.Any(x => x.ClockUntil < next.At)) return;
++        foreach (var p in profiles)
++            db.Add(new LabDecision { BankId = p.BankId, Key = $"clock:{next.At.UtcTicks}", Step = "Clock",
++                Actor = LabPolicy.Operations, Before = clock.CurrentUtc.ToString("u"), After = next.At.ToString("u"),
++                Reason = next.Label, Day = date, At = now, Rail = "Shared" });
++        clock.CurrentUtc = next.At;
++        clock.UpdatedDate = now;
++    }
++}
+diff --git a/src/Banking.Web/LabCoordinator.cs b/src/Banking.Web/LabCoordinator.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Web/LabCoordinator.cs
+@@ -0,0 +1,368 @@
++using System.Data;
++using Banking.Domain;
++using Banking.Infrastructure;
++using Microsoft.EntityFrameworkCore;
++using static Banking.Domain.LabPolicy;
++
++namespace Banking.Web;
++
++internal sealed class LabCoordinator(IServiceScopeFactory scopes, ILogger<LabCoordinator> log) : BackgroundService
++{
++    protected override async Task ExecuteAsync(CancellationToken token)
++    {
++        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
++        while (await timer.WaitForNextTickAsync(token))
++        {
++            try
++            {
++                await using var scope = scopes.CreateAsyncScope();
++                var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<BankingDbContext>>();
++                await using var probe = await factory.CreateDbContextAsync(token);
++                var banks = await LabLease.Due(probe, DateTimeOffset.UtcNow).Select(x => x.BankId).ToArrayAsync(token);
++                foreach (var bank in banks)
++                {
++                    var owner = Guid.NewGuid();
++                    try
++                    {
++                        if (!await LabLease.ClaimAsync(probe, bank, owner, token)) continue;
++                        await probe.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
++                        {
++                            await using var db = await factory.CreateDbContextAsync(token);
++                            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
++                            var p = await db.Set<LabProfile>().SingleAsync(x => x.BankId == bank, token);
++                            var now = DateTimeOffset.UtcNow;
++                            if (p.Owner != owner || p.Lease <= now || p.State is not ("Running" or "Draining")) return;
++                            var clock = await db.SimulationStates.SingleAsync(x => x.Name == "default", token);
++                            var date = DateOnly.FromDateTime(clock.CurrentUtc.UtcDateTime);
++                            var tick = new LabTick(db, p, now, date, token);
++                            if (await tick.CheckBooks()) await tick.Run();
++                            if (p.ClockUntil > clock.CurrentUtc && p.State == "Running")
++                                await LabClock.TryAdvance(db, p, clock, now, token);
++                            p.Revision = Guid.NewGuid();
++                            p.Failures = 0;
++                            p.Owner = null;
++                            p.Lease = null;
++                            p.Due = now.AddSeconds(p.Seconds);
++                            await db.SaveChangesAsync(token);
++                            await tx.CommitAsync(token);
++                        });
++                    }
++                    catch (Exception ex) when (!token.IsCancellationRequested)
++                    {
++                        log.LogError(ex, "Lab tick failed for {Bank}", bank);
++                        await using var failed = await factory.CreateDbContextAsync(token);
++                        var profile = await failed.Set<LabProfile>().SingleOrDefaultAsync(x => x.BankId == bank && x.Owner == owner, token);
++                        if (profile == null) continue;
++                        var retry = ex is TimeoutException or Microsoft.Data.SqlClient.SqlException { Number: 1205 or -2 };
++                        var attempt = ++profile.Failures;
++                        var before = profile.State;
++                        if (!retry || attempt > profile.RetryLimit) profile.State = "Quarantined";
++                        var at = DateTimeOffset.UtcNow;
++                        profile.Due = at.AddSeconds(5 * Math.Pow(2, attempt));
++                        profile.Revision = Guid.NewGuid();
++                        profile.Owner = null;
++                        profile.Lease = null;
++                        failed.Add(new LabDecision { BankId = bank, Actor = Operations, Key = $"failure:{owner}",
++                            Step = profile.State == "Quarantined" ? "Quarantine" : "Retry", Attempt = attempt,
++                            Before = before, After = profile.State, At = at, Day = profile.Day ?? DateOnly.FromDateTime(at.UtcDateTime),
++                            Rail = profile.Rail, Reason = $"{ex.GetType().Name}. Inspect coordinator logs before restarting." });
++                        await failed.SaveChangesAsync(token);
++                    }
++                }
++            }
++            catch (Exception ex) when (!token.IsCancellationRequested)
++            {
++                log.LogError(ex, "Unable to poll lab profiles");
++            }
++        }
++    }
++}
++
++internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset now, DateOnly date, CancellationToken token)
++{
++    private readonly Guid bank = p.BankId;
++    private IQueryable<LabDecision> History => db.Set<LabDecision>().Where(x => x.BankId == bank);
++
++    private async Task<bool> Record(string step, string actor, string reason, string key, Guid? id = null,
++        Guid? correlation = null, string before = "", string after = "", decimal amount = 0, string rail = "Fedwire")
++    {
++        if (await History.AnyAsync(x => x.Key == key, token)) return false;
++        db.Add(new LabDecision { BankId = bank, Key = key, Actor = actor, Step = step, Reason = reason,
++            At = now, Day = date, ItemId = id, Correlation = correlation, Before = before, After = after,
++            Amount = amount, Rail = rail });
++        return true;
++    }
++
++    public async Task<bool> CheckBooks()
++    {
++        if (p.Operations != Automatic || await History.AnyAsync(x => x.Step == "Reconcile"
++            && x.After == "Balanced" && x.At > now.AddMinutes(-1), token)) return true;
++        var result = await PaymentReconciliationService.ReconcileAsync(db, bank, token);
++        var missing = result.SettledWiresWithoutJournals + result.SettledAchWithoutJournals;
++        var mismatch = result.UnbalancedJournals + result.HoldMismatches + missing > 0;
++        var reason = $"Unbalanced journals {result.UnbalancedJournals}, hold mismatches {result.HoldMismatches}, missing journals {missing}, pending outbox {result.PendingOutboxMessages}, dead letters {result.DeadLetterMessages}.";
++        if (mismatch)
++        {
++            var finding = result.Findings.FirstOrDefault();
++            var reference = finding?.ItemId.ToString() ?? bank.ToString();
++            if (!await db.OperationsCases.AnyAsync(x => x.BankId == bank && x.Reference == reference
++                && x.CaseType == "AutomationAccounting" && x.Status != OperationsCaseStatus.Resolved, token))
++                db.OperationsCases.Add(new OperationsCase { BankId = bank, Rail = p.Rail, Reference = reference,
++                    Summary = reason, CaseType = "AutomationAccounting", Notes = finding?.Explanation,
++                    Severity = OperationsCaseSeverity.Critical, DueDate = now.AddHours(1) });
++            p.State = "Quarantined";
++        }
++        await Record("Reconcile", Operations, reason, $"books:{now.UtcTicks}", after: mismatch ? "Quarantined" : "Balanced", rail: p.Rail);
++        return !mismatch;
++    }
++
++    public async Task Run()
++    {
++        if (p.State is not ("Running" or "Draining")) return;
++        var conflicts = Array.Empty<Guid>();
++        if (p.Network != Manual)
++        {
++            var check = await LabRoster.ReconcileAsync(db, p.Network == Automatic, token);
++            conflicts = check.Conflicts.ToArray();
++            var action = p.Network == Automatic ? "Provisioned" : "Propose provisioning";
++            await Record(p.Network == Suggest ? "Suggest roster" : "Roster", "lab:v1:network",
++                $"{action} {check.Missing} missing seed participants. Excluded {conflicts.Length} conflicting identities.",
++                $"network:{date:yyyyMMdd}:{p.Network}:{check.Missing}:{conflicts.Length}", rail: "Shared");
++        }
++        var owned = History.Where(x => x.Step == "Takeover").Select(x => x.ItemId);
++        if (p.Operations != Manual)
++            await LabRecovery.ReviewAsync(db, p, now, date, token);
++        var generated = History.Where(x => x.Step == "Generate");
++        var roster = db.Set<LabProfile>().Where(x => !conflicts.Contains(x.BankId) && x.Network == Automatic && x.Operations == Automatic
++            && (x.State == "Running" || x.State == "Draining")).Select(x => x.BankId);
++        var wires = db.WireTransfers.Where(x => x.BankId == bank && (x.Rail == PaymentRail.Fedwire || x.Rail == PaymentRail.FedNow));
++        var items = await wires.Where(x => !owned.Contains(x.Id) &&
++            (x.Direction == WireDirection.Incoming || x.CreatedBy == Maker || p.HumanSince != null && x.CreatedDate >= p.HumanSince) &&
++            (x.Status == WireStatus.PendingApproval || x.Status == WireStatus.PendingComplianceReview
++             || x.Status == WireStatus.Received)).ToListAsync(token);
++        var releases = History.Where(x => x.Day == date && x.Step == "Release");
++        var count = await releases.CountAsync(token);
++        var value = await releases.SumAsync(x => x.Amount, token);
++        foreach (var wire in items.OrderBy(x => x.CreatedDate))
++        {
++            var id = wire.Id;
++            var correlation = wire.CorrelationId;
++            var before = wire.Status.ToString();
++            if (wire.Direction == WireDirection.Incoming)
++            {
++                if (wire.Rail != PaymentRail.Fedwire || p.Operations == Manual || wire.Status != WireStatus.Received ||
++                    !await db.Set<LabDecision>().AnyAsync(x => x.BankId == wire.SenderBankId
++                        && x.Step == "Generate" && x.Correlation == correlation && x.Rail == "Fedwire", token)) continue;
++                if (p.Operations == Suggest)
++                    await Record("Suggest", Operations, "Check settlement and post beneficiary", $"post?:{id}", id, correlation);
++                else if (!await History.AnyAsync(x => x.Key == $"post:{id}", token))
++                {
++                    var error = await IncomingWirePostingService.PrepareAsync(db, bank, id, Operations, token);
++                    await Record(error == null ? "Post" : "Investigate", Operations, error ?? "Final settlement verified",
++                        $"post:{id}", id, correlation, before, wire.Status.ToString());
++                    if (error != null) Investigate(wire, error);
++                }
++                continue;
++            }
++            if (wire.CreatedBy != Maker && p.State != "Running") continue;
++            var creation = await generated.SingleOrDefaultAsync(x => x.ItemId == id, token);
++            if (!Eligible(p, wire, creation != null)) continue;
++            if (wire.Status == WireStatus.PendingComplianceReview && p.Compliance != Manual)
++            {
++                var clear = Screen(wire, creation);
++                var reason = clear == null ? "Unrecognized screening evidence. Officer review required."
++                    : clear.Value ? "False positive fixture v1" : "Confirmed match fixture v1";
++                if (p.Compliance == Suggest)
++                    await Record("Suggest", Compliance, reason, $"screen?:{id}", id, correlation, rail: wire.Rail.ToString());
++                else if (clear == null)
++                {
++                    if (await Record("Investigate", Compliance, reason, $"unknown:{id}", id, correlation))
++                        Investigate(wire, reason);
++                }
++                else
++                {
++                    LabWireCommands.Compliance(db, bank, wire, Compliance, clear.Value, reason);
++                    await Record("Screen", Compliance, reason, $"screen:{id}", id, correlation, before, wire.Status.ToString(), rail: wire.Rail.ToString());
++                }
++            }
++            if (wire.Status == WireStatus.PendingApproval && (p.Approver == Manual || p.Network != Automatic))
++                await Record("Wait", Approver, "Manual approval or network authorization required", $"manual:{id}", id, correlation, rail: wire.Rail.ToString());
++            if (p.Network != Automatic || conflicts.Contains(bank) || wire.Status != WireStatus.PendingApproval || p.Approver == Manual
++                || p.Rail != "Fedwire" && creation == null) continue;
++            var source = await db.Accounts.Include(x => x.Customer).ThenInclude(x => x.Bank)
++                .SingleOrDefaultAsync(x => x.Id == wire.FromAccountId && x.Customer.BankId == bank, token);
++            var receiver = await db.Banks.SingleOrDefaultAsync(x => x.Id == wire.ReceiverBankId, token);
++            if (receiver == null || !CanReceive(receiver, wire.Rail) || source == null || !AccountAvailabilityPolicy.CanDebit(source, wire.Amount)
++                || !CanSend(source.Customer.Bank, wire.Amount, wire.Rail)
++                || wire.Amount > 250 || !Fits(p, count, value, wire.Amount)
++                || !await roster.ContainsAsync(wire.ReceiverBankId, token)
++                || !await db.Accounts.AnyAsync(x => x.Customer.BankId == wire.ReceiverBankId &&
++                    x.AccountNumber == wire.BeneficiaryAccountNumber && x.Status == AccountStatus.Open, token))
++            {
++                await Record("Wait", Approver, "Check participant, account, liquidity or release limits", $"wait:{date:yyyyMMdd}:{id}", id, correlation, rail: wire.Rail.ToString());
++                continue;
++            }
++            if (p.Approver == Suggest)
++            {
++                await Record("Suggest", Approver, "Release wire", $"release?:{id}", id, correlation, rail: wire.Rail.ToString());
++                continue;
++            }
++            LabWireCommands.Approval(db, bank, wire, Approver, true, "Independent review");
++            await Record("Release", Approver, "Account, route and budget checked", $"release:{id}", id, correlation,
++                before, wire.Status.ToString(), wire.Amount, wire.Rail.ToString());
++            count++;
++            value += wire.Amount;
++        }
++
++        if (p.Network == Automatic && !conflicts.Contains(bank) && p.Approver != Manual)
++        {
++            var exposure = await db.AchEntries.Where(x => x.OriginatingBankId == bank &&
++                (x.Status == AchEntryStatus.Entered || x.Status == AchEntryStatus.Validated ||
++                 x.Status == AchEntryStatus.Batched || x.Status == AchEntryStatus.SentToOperator) &&
++                (x.TransactionCode == AchTransactionCode.CheckingCredit || x.TransactionCode == AchTransactionCode.SavingsCredit))
++                .SumAsync(x => x.Amount, token);
++            var entries = await db.AchEntries.Include(x => x.OriginatingAccount).Include(x => x.OriginatingBank)
++                .Where(x => x.OriginatingBankId == bank && x.CreatedBy == Maker && !owned.Contains(x.Id)
++                    && x.Status == AchEntryStatus.PendingApproval && generated.Any(g => g.ItemId == x.Id)).ToListAsync(token);
++            foreach (var entry in entries)
++            {
++                var id = entry.Id;
++                if (!Fits(p, count, value, entry.Amount) || !AccountAvailabilityPolicy.CanDebit(entry.OriginatingAccount, entry.Amount)
++                    || exposure + entry.Amount > entry.OriginatingBank.AchExposureLimit || AchRules.Validate(entry, date).Count != 0
++                    || entry.ReceivingBankId is not Guid receiver || !await roster.ContainsAsync(receiver, token))
++                {
++                    await Record("Wait", Approver, "Check ACH date, route, exposure and funds", $"wait:{date:yyyyMMdd}:{id}", id, rail: "ACH");
++                    continue;
++                }
++                if (p.Approver == Suggest)
++                {
++                    await Record("Suggest", Approver, "Release ACH", $"release?:{id}", id, rail: "ACH");
++                    continue;
++                }
++                exposure += entry.Amount;
++                entry.ApprovedBy = Approver;
++                entry.ApprovedDate = now;
++                entry.Status = AchEntryStatus.Entered;
++                db.OutboxMessages.Add(Outbox.Message(Queues.AchEntryCreated, new AchEntryCreated(id), bank));
++                await Record("Release", Approver, "Independent ACH review", $"release:{id}", id, id,
++                    "PendingApproval", "Entered", entry.Amount, "ACH");
++                count++;
++                value += entry.Amount;
++            }
++        }
++
++        if (p.State != "Running" || p.Maker == Manual) return;
++        if (p.Day != date)
++        {
++            if (p.Day != null && (!p.Continuous || p.Day > date)) { p.State = "Draining"; return; }
++            p.Day = date;
++        }
++        if (p.Continuous && !AchBusinessCalendar.IsBankingDay(date))
++        {
++            await Record("Wait", Maker, "Next banking date required", $"calendar:{date:yyyyMMdd}", rail: p.Rail);
++            return;
++        }
++        var today = generated.Where(x => x.Day == date);
++        var slot = await today.CountAsync(token);
++        var used = await today.SumAsync(x => x.Amount, token);
++        if (slot >= p.DailyCount || used >= p.DailyValue)
++        {
++            if (p.Operations == Automatic)
++            {
++                await Record("Phase", Operations, StudioDayPolicy.Phases[3].Title, $"phase:{date:yyyyMMdd}:3", rail: p.Rail);
++                await Summarize(today);
++            }
++            if (!p.Continuous) p.State = "Draining";
++            return;
++        }
++        var phase = Math.Min(2, slot * 3 / p.DailyCount);
++        if (p.Operations == Automatic)
++            await Record("Phase", Operations, StudioDayPolicy.Phases[phase].Title, $"phase:{date:yyyyMMdd}:{phase}", rail: p.Rail);
++        var key = $"slot:{date:yyyyMMdd}:{slot}";
++        async Task Wait(string reason) => await Record("Wait", Maker, reason, key + ":" + reason, rail: p.Rail);
++        if (p.Network != Automatic || !await roster.AnyAsync(x => x != bank, token))
++        {
++            await Wait("Awaiting network and receiving operations grants on another running bank");
++            return;
++        }
++        var pending = await wires.CountAsync(x => (x.CreatedBy == Maker || x.CreatedBy == WireTraffic.Maker)
++            && x.Status != WireStatus.Settled && x.Status != WireStatus.Rejected && x.Status != WireStatus.Returned, token);
++        pending += await db.AchEntries.CountAsync(x => x.OriginatingBankId == bank && x.CreatedBy == Maker
++            && x.Status != AchEntryStatus.Posted && x.Status != AchEntryStatus.Returned
++            && x.Status != AchEntryStatus.NocReceived && x.Status != AchEntryStatus.Rejected, token);
++        if (pending >= p.Pending) { await Wait("Pending limit reached"); return; }
++        if (p.Operations != Automatic || conflicts.Contains(bank))
++        {
++            await Wait("Check local identity and operations participation");
++            return;
++        }
++        var accounts = await db.Accounts.Include(x => x.Customer).ThenInclude(x => x.Bank)
++            .Where(x => roster.Contains(x.Customer.BankId) && x.Customer.Bank.CountryCode == "US" && x.Status == AccountStatus.Open)
++            .OrderBy(x => x.Id).ToListAsync(token);
++        var ach = p.Rail == "ACH";
++        var wireRail = p.Rail == "FedNow" ? PaymentRail.FedNow : PaymentRail.Fedwire;
++        var sources = accounts.Where(x => x.Customer.BankId == bank && (ach
++            ? x.AccountNumber == TrafficPopulation.AccountNumber(x.Customer.Bank.RoutingNumber, 1)
++            : WireTraffic.Amount(x) >= 1 && CanSend(x.Customer.Bank, WireTraffic.Amount(x), wireRail))).ToList();
++        var targets = accounts.Where(x => x.Customer.BankId != bank && (ach ? TrafficPopulation.IsPersonChecking(x) : CanReceive(x.Customer.Bank, wireRail))).ToList();
++        if (sources.Count == 0 || targets.Count == 0) { await Wait("No eligible funded route"); return; }
++        var random = new Random(unchecked(p.Seed + date.DayNumber * 31 + slot));
++        var from = sources[random.Next(sources.Count)];
++        var to = targets[random.Next(targets.Count)];
++        var fixture = Fixture(p.Scenario, slot);
++        if (p.Maker == Suggest)
++        {
++            await Record("Suggest", Maker, ach ? "Submit payroll" : $"Submit {fixture}", key + "?", rail: p.Rail);
++            return;
++        }
++        if (ach)
++        {
++            var entry = AchTraffic.CreateRun(from, [to], AchTrafficMode.Payroll, date, now, random).SingleOrDefault();
++            if (entry == null || !Fits(p, slot, used, entry.Amount)) { await Wait("Payroll funding or daily budget insufficient"); return; }
++            entry.CreatedBy = Maker;
++            entry.Scenario = fixture switch { "Return" => AchProcessingScenario.AccountClosed,
++                "Correction" => AchProcessingScenario.NocCorrectedAccount, "FileReject" => AchProcessingScenario.MalformedFile,
++                _ => AchProcessingScenario.Standard };
++            db.Add(entry);
++            await Record("Generate", Maker, entry.Scenario.ToString(), key, entry.Id, entry.Id, "", "PendingApproval", entry.Amount, "ACH");
++        }
++        else
++        {
++            var incident = StudioDayPolicy.Incident("Wire", fixture);
++            var scenario = incident?.WireScenario is StudioWireScenario fault
++                ? StudioPolicy.Scenario(fault) : ProcessingScenario.PendingThenAccepted;
++            var wire = WireTraffic.Create(from, to, now, random, rail: wireRail, scenario: scenario,
++                complianceReview: fixture is "Confirmed" or "FalsePositive");
++            if (!Fits(p, slot, used, wire.Amount)) { await Wait("Daily value limit reached"); return; }
++            wire.CreatedBy = Maker;
++            wire.CustomerReference = $"LAB{wire.Id:N}";
++            LabWireCommands.Submit(db, bank, wire, from, from.Customer.Bank, to.Customer.Bank);
++            await Record("Generate", Maker, fixture, key, wire.Id, wire.CorrelationId, "", "PendingApproval", wire.Amount, p.Rail);
++        }
++    }
++
++    private async Task Summarize(IQueryable<LabDecision> today)
++    {
++        foreach (var rail in await today.Select(x => x.Rail).Distinct().ToListAsync(token))
++        {
++            var ids = today.Where(x => x.Rail == rail).Select(x => x.ItemId);
++            var statuses = rail == "ACH"
++                ? (await db.AchEntries.Where(x => x.OriginatingBankId == bank && ids.Contains(x.Id))
++                    .Select(x => x.Status).ToListAsync(token)).Select(x => x.ToString()).ToList()
++                : (await db.WireTransfers.Where(x => x.BankId == bank && ids.Contains(x.Id))
++                    .Select(x => x.Status).ToListAsync(token)).Select(x => x.ToString()).ToList();
++            var released = await History.CountAsync(x => x.Step == "Release" && ids.Contains(x.ItemId), token);
++            var unresolved = statuses.Count(x => x is not ("Rejected" or "Posted" or "Returned" or "Settled" or "NocReceived"));
++            var retried = await History.CountAsync(x => x.Step == "Replay" && ids.Contains(x.ItemId), token);
++            var reason = $"Retried {retried}, generated {statuses.Count}, approved {released}, unresolved {unresolved}. " +
++                string.Join(", ", statuses.GroupBy(x => x).OrderBy(x => x.Key).Select(x => $"{x.Key} {x.Count()}"));
++            await Record("Close snapshot", Operations, reason, $"close:{date:yyyyMMdd}:{rail}", rail: rail);
++        }
++    }
++
++    private void Investigate(WireTransfer wire, string reason) => db.OperationsCases.Add(new OperationsCase
++    {
++        BankId = bank, Rail = wire.Rail.ToString(), CaseType = "AutomationReview", Reference = wire.Id.ToString(),
++        Summary = reason, DueDate = now.AddHours(1)
++    });
++}
+diff --git a/src/Banking.Web/LabRecovery.cs b/src/Banking.Web/LabRecovery.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Web/LabRecovery.cs
+@@ -0,0 +1,78 @@
++using System.Text.Json;
++using Banking.Domain;
++using Banking.Infrastructure;
++using Microsoft.EntityFrameworkCore;
++
++namespace Banking.Web;
++
++internal static class LabRecovery
++{
++    public static async Task QueueAsync(BankingDbContext db, Guid bankId, DeadLetterMessage deadLetter,
++        CancellationToken token)
++    {
++        if (deadLetter.BankId != bankId || deadLetter.ReplayedDate != null)
++            throw new InvalidOperationException("Stale replay request.");
++        var replay = new OutboxMessage
++        {
++            BankId = bankId,
++            Queue = deadLetter.Queue,
++            Payload = deadLetter.Payload
++        };
++        db.OutboxMessages.Add(replay);
++        deadLetter.ReplayedDate = DateTimeOffset.UtcNow;
++        deadLetter.ReplayOutboxMessageId = replay.Id;
++        if (deadLetter.ConsumerInboxMessageId is { } inboxId)
++        {
++            var inbox = await db.ConsumerInboxMessages.SingleOrDefaultAsync(x => x.Id == inboxId && x.BankId == bankId, token);
++            if (inbox is not null) inbox.CompletedDate ??= deadLetter.ReplayedDate;
++        }
++    }
++
++    public static async Task ReviewAsync(BankingDbContext db, LabProfile p, DateTimeOffset now,
++        DateOnly date, CancellationToken token)
++    {
++        var history = db.Set<LabDecision>().Where(x => x.BankId == p.BankId);
++        var failed = await db.DeadLetterMessages.Where(x => x.BankId == p.BankId && x.ReplayedDate == null
++            && (x.Queue == Queues.WireCreated || x.Queue == Queues.AchEntryCreated)).OrderBy(x => x.FailedDate)
++            .ToListAsync(token);
++        var reviewed = new HashSet<Guid>();
++        foreach (var dead in failed)
++        {
++            var wire = dead.Queue == Queues.WireCreated;
++            Guid? id;
++            try
++            {
++                id = wire ? JsonSerializer.Deserialize<WireCreated>(dead.Payload)?.WireId
++                    : JsonSerializer.Deserialize<AchEntryCreated>(dead.Payload)?.EntryId;
++            }
++            catch (JsonException) { continue; }
++            if (id == null || !reviewed.Add(id.Value)) continue;
++            var created = await history.SingleOrDefaultAsync(x => x.ItemId == id && x.Step == "Generate", token);
++            if (created == null || await history.AnyAsync(x => x.ItemId == id &&
++                (x.Step == "Takeover" || x.Step == "Escalate"), token)) continue;
++            var key = $"retry:{dead.Id}:{p.Operations}";
++            if (await history.AnyAsync(x => x.Key == key, token)) continue;
++            var attempts = await history.CountAsync(x => x.Step == "Replay" && x.ItemId == id, token);
++            var eligible = wire
++                ? await db.WireTransfers.AnyAsync(x => x.BankId == p.BankId && x.Id == id && x.Status == WireStatus.Created
++                    && x.CorrelationId == created.Correlation && x.CreatedBy == LabPolicy.Maker, token)
++                : await db.AchEntries.AnyAsync(x => x.OriginatingBankId == p.BankId && x.Id == id && x.AchBatchId == null
++                    && x.CreatedBy == LabPolicy.Maker && x.Status == AchEntryStatus.Entered, token);
++            var retry = eligible && attempts < p.RetryLimit &&
++                dead.Error is "The operation has timed out." or "Execution Timeout Expired.";
++            if (retry && now < dead.FailedDate.AddSeconds(10 * Math.Pow(2, attempts))) continue;
++            var suggest = p.Operations == LabPolicy.Suggest;
++            var reason = retry ? "Retry transient timeout with the original item identifier."
++                : "Manual review required. State changed, error unknown or retry budget exhausted.";
++            if (!suggest && retry)
++                await QueueAsync(db, p.BankId, dead, token);
++            else if (!suggest)
++                db.OperationsCases.Add(new OperationsCase { BankId = p.BankId, Rail = created.Rail,
++                    CaseType = "AutomationReplay", Reference = id.Value.ToString(), Summary = reason,
++                    Notes = $"Dead letter {dead.Id}, queue {dead.Queue}, attempts {attempts}.", DueDate = now.AddHours(1) });
++            db.Add(new LabDecision { BankId = p.BankId, ItemId = id, Correlation = created.Correlation,
++                Step = suggest ? "Suggest" : retry ? "Replay" : "Escalate", Key = key, Actor = LabPolicy.Operations,
++                Reason = reason, At = now, Day = date, Rail = created.Rail, Attempt = attempts + 1 });
++        }
++    }
++}
+diff --git a/src/Banking.Web/LabWireCommands.cs b/src/Banking.Web/LabWireCommands.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Web/LabWireCommands.cs
+@@ -0,0 +1,62 @@
++using Banking.Domain;
++using Banking.Infrastructure;
++
++namespace Banking.Web;
++
++internal static class LabWireCommands
++{
++    public static void Submit(BankingDbContext db, Guid bankId, WireTransfer wire, Account? account,
++        Bank sender, Bank receiver)
++    {
++        if (sender.Id != bankId || wire.BankId != bankId || wire.SenderBankId != bankId
++            || receiver.Id != wire.ReceiverBankId || receiver.Id == bankId
++            || wire.Direction != WireDirection.Outgoing || wire.Status != WireStatus.PendingApproval
++            || string.IsNullOrWhiteSpace(wire.CreatedBy) || string.IsNullOrWhiteSpace(wire.CustomerReference)
++            || wire.Amount <= 0 || wire.Rail != PaymentRail.SwiftCbprPlus && sender.CountryCode != receiver.CountryCode
++            || wire.TransferType == WireTransferType.CustomerCreditTransfer &&
++                (account == null || account.Customer.BankId != bankId || account.Id != wire.FromAccountId))
++            throw new InvalidOperationException("Invalid originating instruction.");
++        db.WireTransfers.Add(wire);
++    }
++
++    public static void Approval(BankingDbContext db, Guid bankId, WireTransfer wire, string actor, bool approve, string reason)
++    {
++        if (wire.BankId != bankId || wire.Status != WireStatus.PendingApproval
++            || wire.Direction != WireDirection.Outgoing || string.Equals(wire.CreatedBy, actor, StringComparison.OrdinalIgnoreCase))
++            throw new InvalidOperationException("Stale wire decision.");
++        wire.ApprovedBy = actor;
++        wire.ApprovedDate = DateTimeOffset.UtcNow;
++        WireWorkflow.Transition(wire, approve ? WireStatus.Created : WireStatus.Rejected);
++        if (approve)
++            db.OutboxMessages.Add(Outbox.Message(Queues.WireCreated, new WireCreated(wire.Id), bankId));
++        db.WireEvents.Add(new WireEvent
++        {
++            WireTransferId = wire.Id,
++            EventType = approve ? "Approved" : "ApprovalRejected",
++            Description = approve
++                ? $"Payment released by {actor} under dual control."
++                : $"Payment rejected by {actor}: {reason}"
++        });
++    }
++
++    public static void Compliance(BankingDbContext db, Guid bankId, WireTransfer wire, string actor, bool clear, string reason)
++    {
++        if (wire.BankId != bankId || wire.Status != WireStatus.PendingComplianceReview)
++            throw new InvalidOperationException("Stale wire decision.");
++        wire.ComplianceStatus = clear ? "ClearedByOfficer" : "Rejected";
++        wire.ComplianceReason = reason;
++        wire.ComplianceReviewedBy = actor;
++        wire.ComplianceReviewedDate = DateTimeOffset.UtcNow;
++        WireWorkflow.Transition(wire, clear ? WireStatus.Created : WireStatus.Rejected);
++        db.WireEvents.Add(new WireEvent
++        {
++            WireTransferId = wire.Id,
++            EventType = clear ? "ComplianceCleared" : "ComplianceRejected",
++            Description = $"Compliance officer {actor} "
++                + (clear ? "cleared the review hit" : "rejected the payment")
++                + $": {wire.ComplianceReason}"
++        });
++        if (clear)
++            db.OutboxMessages.Add(Outbox.Message(Queues.WireCreated, new WireCreated(wire.Id), bankId));
++    }
++}
+diff --git a/src/Banking.Web/Views/Automation/Index.cshtml b/src/Banking.Web/Views/Automation/Index.cshtml
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Web/Views/Automation/Index.cshtml
+@@ -0,0 +1,96 @@
++@model Banking.Web.Controllers.AutomationPage
++@{
++    ViewData["Title"] = "Automation";
++    var p = Model.Profile;
++    var grants = new Dictionary<string,int> {
++        [BankSecurity.PaymentCreator] = p.Maker, [BankSecurity.PaymentApprover] = p.Approver,
++        [BankSecurity.ComplianceOfficer] = p.Compliance, [BankSecurity.NetworkOperator] = p.Network,
++        [BankSecurity.Operations] = p.Operations };
++    string[] modes = ["Manual", "Suggest", "Automatic"];
++    var ops = User.IsInRole(BankSecurity.Operations);
++}
++<h1>Run automatically</h1>
++<p>Learning simulation &middot; <strong>@p.State</strong> &middot; @p.Rail &middot; @(p.Continuous ? "Continuous" : "Run one day") &middot; Lab date @p.Day</p>
++<p>Enable each role at this bank. Start at least two US banks with automatic network participation and operations. Running and draining profiles resume on startup. Pause and emergency stop leave committed messages and settlement workers running. Emergency stop requires a new start.</p>
++<h2>Full lab permissions</h2>
++<p>Each persona can change its own grant. Manual reserves decisions for people. Suggest records proposals only. Automatic network participation checks the fictional seed roster and provisions missing seed banks. Conflicts are excluded.</p>
++@foreach (var grant in grants)
++{
++    <form class="d-flex gap-2 align-items-center mb-2" asp-action="Grant" method="post">
++        <input name="role" type="hidden" value="@grant.Key" />
++        <label for="@grant.Key">@grant.Key</label>
++        <select id="@grant.Key" name="mode" disabled="@(!User.IsInRole(grant.Key))">
++            @for (var n = 0; n < modes.Length; n++)
++            {
++                <option value="@n" selected="@(grant.Value == n)">@modes[n]</option>
++            }
++        </select>
++        @if (User.IsInRole(grant.Key)) { <button class="btn btn-outline-primary">Save grant</button> }
++    </form>
++}
++@if (ops)
++{
++    var missing = grants.Where(x => x.Value != LabPolicy.Automatic).Select(x => x.Key).ToList();
++    <form method="post" asp-action="Control" class="mb-3">
++        <button class="btn btn-primary" name="command" value="Full" disabled="@(missing.Count != 0)">Run Full lab</button>
++        <span>One day &middot; Three Fedwires &middot; No human work</span>
++        @if (missing.Count > 0) { <p>Automatic grants required for @string.Join(", ", missing).</p> }
++    </form>
++    <h2>Schedule</h2>
++    <form asp-action="Control" method="post" class="d-flex flex-wrap gap-3 align-items-end mb-3">
++        <label>Rail <select name="rail">
++            <option>Fedwire</option><option selected="@(p.Rail == "FedNow")">FedNow</option><option selected="@(p.Rail == "ACH")">ACH</option>
++        </select></label>
++        <label>Scenario <select name="scenario">
++            @foreach (var choice in new[] { "Normal", "Cycle", "FalsePositive", "Confirmed", "Duplicate", "OutOfOrder", "Delay", "Reject", "Return", "Correction", "FileReject" })
++            { <option selected="@(choice == p.Scenario)">@choice</option> }
++        </select></label>
++        <label>Seed <input name="seed" type="number" value="@p.Seed" required /></label>
++        <label>Seconds per tick <input name="seconds" type="number" min="2" max="3600" value="@p.Seconds" required /></label>
++        <label>Daily items <input name="count" type="number" min="1" max="500" value="@p.DailyCount" required /></label>
++        <label>Daily USD <input name="value" type="number" step=".01" min="1" max="1000000" value="@p.DailyValue" required /></label>
++        <label>Transient retries <input name="retries" type="number" min="0" max="8" value="@p.RetryLimit" required /></label>
++        <label>Pending <input name="pending" type="number" min="1" max="5" value="@p.Pending" required /></label>
++        <label><input name="humans" type="checkbox" value="true" checked="@(p.HumanSince != null)" /> Include newly submitted human Fedwires up to $250</label>
++        <label>Duration <select name="continuous"><option value="false">Run one day</option><option value="true" selected="@p.Continuous">Continuous</option></select></label>
++        <button class="btn btn-primary" name="command" value="Start">Save and start</button>
++    </form>
++    <p>Fedwire and FedNow cycles repeat normal, false positive and confirmed match. For ACH payroll choose Normal, Return, Correction or FileReject and allow up to $2,400 per entry. Continuous uses the shared lab date. Use Operations for manual time changes.</p>
++    <form method="post" asp-action="Clock" class="mb-3">
++        <label>Shared clock horizon in hours <input name="hours" type="number" min="0" max="744" value="0" /></label>
++        <button>Authorize time advance (0 revokes)</button>
++        <p>Granted until @(p.ClockUntil?.ToString("u") ?? "disabled"). All banks must authorize and run automatic operations. This changes time for every bank.</p>
++    </form>
++    <form method="post" asp-action="Control" class="d-flex gap-2 mb-4">
++        @if (p.State is "Running" or "Draining") { <button name="command" value="Pause">Pause</button> }
++        @if (p.State is "Paused" or "PausedDrain") { <button name="command" value="Resume">Resume</button> }
++        @if (p.State == "Running") { <button name="command" value="Drain">Stop generation and drain</button> }
++        <button name="command" value="Emergency" class="btn btn-danger">Emergency stop</button>
++    </form>
++}
++<section id="automation-history" aria-live="polite">
++    <h2>Recent decisions</h2>
++    <p>Wire items in the last 100 decisions &middot; Delivered @Model.Delivered &middot; Accepted @Model.Accepted &middot; Settled @Model.Settled &middot; Beneficiaries posted @Model.Posted</p>
++    <div class="table-responsive"><table class="table">
++        <thead><tr><th>UTC</th><th>Actor</th><th>Action</th><th>Evidence</th><th>Current state</th></tr></thead>
++        <tbody>
++        @foreach (var row in Model.History)
++        {
++            <tr><td>@row.At.UtcDateTime.ToString("u")</td><td>@row.Actor</td><td>@row.Step @row.Before &rarr; @row.After</td>
++                <td>@row.Reason</td><td>
++                @if (row.ItemId is Guid id && Model.States.TryGetValue(id, out var status))
++                {
++                    <a asp-controller="@(row.Rail == "ACH" ? "Ach" : "Wires")" asp-action="Details" asp-route-id="@id">@row.Rail &middot; @status.Status</a>
++                    <div>@status.Attention.Title &middot; @status.Attention.Owner</div>
++                    <small>Age @((int)(DateTimeOffset.UtcNow - status.Since).TotalMinutes) min &middot; @status.Attention.Action</small>
++                    @if (ops && row.Step != "Takeover")
++                    {
++                        <form asp-action="Takeover" method="post"><button name="id" value="@id">Take ownership</button></form>
++                    }
++                }
++                </td></tr>
++        }
++        </tbody>
++    </table></div>
++</section>
++@section Scripts { <script src="~/js/automation.js" asp-append-version="true"></script> }
+diff --git a/src/Banking.Web/wwwroot/js/automation.js b/src/Banking.Web/wwwroot/js/automation.js
+new file mode 100644
+--- /dev/null
++++ b/src/Banking.Web/wwwroot/js/automation.js
+@@ -0,0 +1,14 @@
++async function refreshLabHistory() {
++    const panel = document.getElementById("automation-history");
++    if (!panel || document.hidden || panel.contains(document.activeElement)) return;
++    try {
++        const response = await fetch(location.href, { cache: "no-store" });
++        if (!response.ok || response.redirected) return;
++        const page = new DOMParser().parseFromString(await response.text(), "text/html");
++        const next = page.getElementById(panel.id);
++        if (next && !panel.contains(document.activeElement)) panel.replaceWith(next);
++    } catch {
++        // The next poll refreshes the display after a connection interruption.
++    }
++}
++setInterval(refreshLabHistory, 6000);
+diff --git a/tests/Banking.Domain.Tests/LabAutomationTests.cs b/tests/Banking.Domain.Tests/LabAutomationTests.cs
+new file mode 100644
+--- /dev/null
++++ b/tests/Banking.Domain.Tests/LabAutomationTests.cs
+@@ -0,0 +1,202 @@
++using Banking.Domain;
++using Banking.Infrastructure;
++using Banking.Web;
++using Microsoft.EntityFrameworkCore;
++using Xunit;
++
++namespace Banking.Domain.Tests;
++
++public sealed class LabAutomationTests
++{
++    private static BankingDbContext Database() => new(new DbContextOptionsBuilder<BankingDbContext>()
++        .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
++
++    private static Bank Bank(string number) => new()
++    {
++        Name = number, RoutingNumber = number, FedParticipantId = number, Bic = number,
++        CountryCode = "US", TownName = "Boston", MasterAccountBalance = 50000,
++        Customers = [new Customer { Name = number, Accounts = [new Account { AccountNumber = number, Balance = 5000 }] }]
++    };
++
++    [Theory]
++    [InlineData("Fedwire")]
++    [InlineData("FedNow")]
++    public async Task LaterTickRechecksAuthorityAndNeverRepeatsRelease(string rail)
++    {
++        await using var db = Database();
++        var a = Bank("101000019");
++        var b = Bank("021000021");
++        var p = new LabProfile { BankId = a.Id, State = "Running", Maker = 2, Approver = 1,
++            Operations = 2, Network = 2, DailyCount = 1, Rail = rail };
++        db.AddRange(a, b, p, new LabProfile { BankId = b.Id, State = "Running", Network = 2, Operations = 2 });
++        await db.SaveChangesAsync();
++        async Task Tick()
++        {
++            await new LabTick(db, p, DateTimeOffset.UtcNow, new DateOnly(2026, 6, 9), default).Run();
++            await db.SaveChangesAsync();
++        }
++        await Tick();
++        var wire = Assert.Single(db.WireTransfers);
++        Assert.Equal(rail, wire.Rail.ToString());
++        Assert.Equal(WireStatus.PendingApproval, wire.Status);
++        await Tick();
++        await Tick();
++        Assert.Single(db.Set<LabDecision>().Where(x => x.Step == "Suggest"));
++        p.Approver = 0;
++        await Tick();
++        p.State = "Paused";
++        p.Approver = 2;
++        await Tick();
++        Assert.Empty(db.OutboxMessages);
++        p.State = "Draining";
++        await Tick();
++        await Tick();
++        Assert.Single(db.OutboxMessages);
++        Assert.Equal(LabPolicy.Approver, wire.ApprovedBy);
++        Assert.Empty(db.LedgerEntries);
++    }
++
++    [Theory]
++    [InlineData("FalsePositive", true)]
++    [InlineData("Confirmed", false)]
++    public async Task OnlyRecordedFixturesCanResolveScreening(string fixture, bool clear)
++    {
++        await using var db = Database();
++        var a = Bank("101000019");
++        var b = Bank("021000021");
++        var p = new LabProfile { BankId = a.Id, State = "Draining", Compliance = 2 };
++        db.AddRange(a, b, p);
++        await db.SaveChangesAsync();
++        var wire = WireTraffic.Create(a.Customers.Single().Accounts.Single(), b.Customers.Single().Accounts.Single(),
++            DateTimeOffset.UtcNow, complianceReview: true);
++        wire.CreatedBy = LabPolicy.Maker;
++        wire.Status = WireStatus.PendingComplianceReview;
++        wire.ComplianceReason = new WireComplianceService().Screen(wire, a, b).Reason;
++        wire.ComplianceStatus = "ReviewRequired";
++        var evidence = new LabDecision { BankId = a.Id, Actor = LabPolicy.Maker, Step = "Generate",
++            ItemId = wire.Id, Reason = fixture };
++        Assert.Null(LabPolicy.Screen(wire, evidence));
++        evidence.Correlation = wire.CorrelationId;
++        db.AddRange(wire, evidence);
++        await db.SaveChangesAsync();
++        for (var n = 0; n < 2; n++)
++        {
++            await new LabTick(db, p, DateTimeOffset.UtcNow, new DateOnly(2026, 6, 9), default).Run();
++            await db.SaveChangesAsync();
++        }
++        Assert.Equal(clear ? WireStatus.Created : WireStatus.Rejected, wire.Status);
++        Assert.Equal(clear ? 1 : 0, db.OutboxMessages.Count());
++        Assert.Empty(db.LedgerEntries);
++    }
++
++    [Fact]
++    public async Task AchPayrollNeedsIndependentReleaseAndRespectsManualOwnership()
++    {
++        await using var db = Database();
++        var a = Bank("101000019");
++        var b = Bank("103000648");
++        a.Customers.Single().Accounts.Single().AccountNumber = TrafficPopulation.AccountNumber(a.RoutingNumber, 1);
++        b.Customers.Single().Accounts.Single().AccountNumber = TrafficPopulation.AccountNumber(b.RoutingNumber, 4);
++        var p = new LabProfile { BankId = a.Id, State = "Running", Maker = 2, Approver = 2,
++            Rail = "ACH", DailyCount = 2, DailyValue = 5000, Network = 2, Operations = 2 };
++        db.AddRange(a, b, p, new LabProfile { BankId = b.Id, State = "Running", Network = 2, Operations = 2 });
++        await db.SaveChangesAsync();
++        async Task Tick()
++        {
++            await new LabTick(db, p, DateTimeOffset.UtcNow, new DateOnly(2026, 6, 13), default).Run();
++            await db.SaveChangesAsync();
++        }
++        await Tick();
++        var first = Assert.Single(db.AchEntries);
++        Assert.Equal(new DateOnly(2026, 6, 15), first.EffectiveEntryDate);
++        db.Add(new LabDecision { BankId = a.Id, ItemId = first.Id, Step = "Takeover" });
++        await db.SaveChangesAsync();
++        await Tick();
++        await Tick();
++        Assert.Equal(AchEntryStatus.PendingApproval, first.Status);
++        Assert.Single(db.OutboxMessages);
++        Assert.Equal(LabPolicy.Approver, db.AchEntries.Single(x => x.Id != first.Id).ApprovedBy);
++    }
++
++    [Fact]
++    public async Task ClockRequiresEveryGrantAndWaitsAfterAdvancing()
++    {
++        await using var db = Database();
++        var now = new DateTimeOffset(2026, 6, 13, 12, 0, 0, TimeSpan.Zero);
++        var clock = new SimulationState { Name = "default", CurrentUtc = now, UpdatedDate = now.AddMinutes(-2) };
++        var a = Bank("101000019");
++        var b = Bank("103000648");
++        db.AddRange(a, b, clock);
++        foreach (var bank in new[] { a, b })
++            db.Add(new LabProfile { BankId = bank.Id, State = "Running", Continuous = true, Operations = 2 });
++        await db.SaveChangesAsync();
++        var profiles = await db.Set<LabProfile>().OrderBy(x => x.BankId).ToArrayAsync();
++        profiles[0].ClockUntil = now.AddDays(4);
++        await LabClock.TryAdvance(db, profiles[0], clock, now, default);
++        Assert.Equal(now, clock.CurrentUtc);
++        profiles[1].ClockUntil = now.AddDays(4);
++        await LabClock.TryAdvance(db, profiles[0], clock, now, default);
++        await LabClock.TryAdvance(db, profiles[0], clock, now.AddSeconds(5), default);
++        Assert.Equal(DayOfWeek.Monday, clock.CurrentUtc.DayOfWeek);
++    }
++
++    [Fact]
++    public async Task ExpiredLeaseCanBeReclaimedOnlyOnActiveProfile()
++    {
++        await using var db = Database();
++        var now = DateTimeOffset.UtcNow;
++        var p = new LabProfile { BankId = Guid.NewGuid(), State = "Running", Lease = now.AddSeconds(5) };
++        db.Add(p);
++        await db.SaveChangesAsync();
++        Assert.Empty(LabLease.Due(db, now));
++        Assert.Single(LabLease.Due(db, now.AddSeconds(6)));
++        p.State = "Stopped";
++        await db.SaveChangesAsync();
++        Assert.Empty(LabLease.Due(db, now.AddSeconds(6)));
++    }
++
++    [Fact]
++    public async Task ReplayIsBoundedAndPreservesOriginalEntry()
++    {
++        await using var db = Database();
++        var bank = Guid.NewGuid();
++        var p = new LabProfile { BankId = bank, State = "Running", Operations = 2, RetryLimit = 1 };
++        var entry = new AchEntry { OriginatingBankId = bank, CreatedBy = LabPolicy.Maker, Status = AchEntryStatus.Entered };
++        db.AddRange(p, entry, new LabDecision { BankId = bank, Step = "Generate", ItemId = entry.Id, Rail = "ACH" });
++        var now = DateTimeOffset.UtcNow;
++        var payload = Outbox.Message(Queues.AchEntryCreated, new AchEntryCreated(entry.Id), bank).Payload;
++        for (var attempt = 0; attempt < 2; attempt++)
++        {
++            db.Add(new DeadLetterMessage { BankId = bank, Error = "The operation has timed out.",
++                FailedDate = now.AddMinutes(-5), Payload = payload, Queue = Queues.AchEntryCreated, MessageId = $"{attempt}" });
++            await db.SaveChangesAsync();
++            await LabRecovery.ReviewAsync(db, p, now, new DateOnly(2026, 6, 9), default);
++            await db.SaveChangesAsync();
++        }
++        Assert.Equal(payload, Assert.Single(db.OutboxMessages).Payload);
++        Assert.Single(db.OperationsCases);
++    }
++
++    [Fact]
++    public void HumanOptInExcludesBacklogOtherBanksAndSelf()
++    {
++        var now = DateTimeOffset.UtcNow;
++        var p = new LabProfile { BankId = Guid.NewGuid(), Started = now };
++        var wire = new WireTransfer { SenderName = "A", ReceiverName = "B", BeneficiaryAccountNumber = "123",
++            BankId = p.BankId, SenderBankId = p.BankId, Direction = WireDirection.Outgoing,
++            CreatedBy = "human", CreatedDate = now };
++        Assert.False(LabPolicy.Eligible(p, wire, false));
++        p.HumanSince = now;
++        Assert.True(LabPolicy.Eligible(p, wire, false));
++        wire.CreatedDate = now.AddSeconds(-1);
++        Assert.False(LabPolicy.Eligible(p, wire, false));
++        wire.CreatedDate = now;
++        wire.CreatedBy = LabPolicy.Approver;
++        Assert.False(LabPolicy.Eligible(p, wire, false));
++        wire.CreatedBy = "human";
++        wire.BankId = Guid.NewGuid();
++        Assert.False(LabPolicy.Eligible(p, wire, false));
++        Assert.False(LabPolicy.Fits(p, p.DailyCount, 0, 1));
++        Assert.False(LabPolicy.Fits(p, 0, p.DailyValue, 1));
++    }
++}

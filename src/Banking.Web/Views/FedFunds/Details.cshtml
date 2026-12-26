@@ -4,6 +4,20 @@
 <p>Lender: <strong>@Model.BankNames[trade.LenderBankId]</strong> · Borrower: <strong>@Model.BankNames[trade.BorrowerBankId]</strong></p>
 <p>Principal @trade.Principal.ToString("C") · Agreed rate @trade.AnnualRate.ToString("F4")% ACT/360 · Value @trade.ValueDate · Maturity @trade.MaturityDate</p>
 <p>Status: <strong>@trade.Status</strong>. Trade status is independent of payment settlement. Overdue debt remains payable; a failed repayment never reverses the original funding.</p>
+@if (trade.Events.Any(e => e.EventType == FedFundsMarket.Marker))
+{
+    var decision = trade.Events.LastOrDefault(e => e.EventType == "DeskReview")
+        ?? trade.Events.FirstOrDefault(e => e.EventType == "Rejected" || e.EventType == "Accepted");
+    <section class="surface p-3 mb-3">
+        <div class="eyebrow">Automated counterparty</div>
+        <p>@decision?.Details</p>
+        @if (trade.Status == FedFundsTradeStatus.PendingApprovals && trade.Approvals.Any(a => a.BankId == trade.ProposalBankId))
+        {
+            <p>The Treasury worker will review the counterparty decision on its next scan. Refresh to see the outcome.</p>
+        }
+        <a asp-action="TradeDesk" asp-route-amount="@trade.Principal" asp-route-borrow="@(trade.BorrowerBankId == Model.BankId)">Compare current offers</a>
+    </section>
+}
 <div class="d-flex flex-wrap gap-2 mb-4">
 @if (trade.Status == FedFundsTradeStatus.Proposed && trade.ProposalBankId != Model.BankId && User.IsInRole(BankSecurity.PaymentCreator))
 {

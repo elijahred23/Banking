@@ -1,0 +1,64 @@
+@model PaymentAdvisorModel
+@{ ViewData["Title"] = "Compare payment rails"; }
+<div class="eyebrow">Maker · Domestic USD</div>
+<h1>Compare payment rails</h1>
+<p>Lab time @AchSchedule.Local(Model.Now).ToString("MMM d, yyyy HH:mm:ss") ET. Estimates assume immediate approval and release. No funds are held or sent.</p>
+<form asp-action="Index" method="post" class="row g-3 mb-4">
+    <div asp-validation-summary="All" class="text-danger" role="alert"></div>
+    <div class="col-md-6">
+        <label asp-for="AccountId"></label>
+        <select class="form-select" asp-for="AccountId" asp-items="Model.Accounts" required><option value="">Choose account</option></select>
+    </div>
+    <div class="col-md-6">
+        <label asp-for="DestinationId"></label>
+        <select class="form-select" asp-for="DestinationId" asp-items="Model.Destinations" required><option value="">Choose bank</option></select>
+    </div>
+    <div class="col-md-3"><label asp-for="Amount"></label><input class="form-control" asp-for="Amount" type="number" min=".01" step=".01" required /></div>
+    <div class="col-md-4"><label asp-for="Preference"></label>
+        <select class="form-select" asp-for="Preference">
+            <option value="Balanced">Balanced</option><option value="Fastest">Fastest</option>
+            <option value="Cheapest">Cheapest</option><option value="ElectronicOnly">Electronic only · balanced</option>
+            <option value="PaperOnly">Physical check only</option>
+        </select>
+    </div>
+    <div class="col-md-5"><label asp-for="Minutes"></label><input class="form-control" asp-for="Minutes" placeholder="60 for one hour, 1440 for one day" /></div>
+    <div><button class="btn btn-primary">Compare rails</button></div>
+</form>
+@if (Model.Advice is { } advice)
+{
+    @if (advice.Winner is { } winner)
+    {
+        <div class="alert alert-success">
+            <h2 class="h4">Recommended · @winner.Rail</h2>
+            @advice.Reason
+            @if (winner.Rail != "Check")
+            {
+                var controller = winner.Rail.Contains("ACH") ? "Ach" : "Wires";
+                <a class="d-block" asp-controller="@controller" asp-action="Create">Open @controller entry form</a>
+            }
+        </div>
+    }
+    else
+    {
+        <h2 class="h4">No eligible rail. Review the exclusions below.</h2>
+    }
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead><tr><th>Rail</th><th>Lab fee</th><th>Estimated arrival (ET)</th><th>Decision</th></tr></thead>
+            <tbody>
+            @foreach (var option in advice.Options)
+            {
+                <tr>
+                    <th scope="row">@option.Rail</th>
+                    <td>$@option.Fee.ToString("N2")</td>
+                    <td>@AchSchedule.Local(option.Arrival).ToString("MMM d, HH:mm:ss")<small class="d-block">@option.Description</small></td>
+                    <td><strong>@(option == advice.Winner ? "Recommended" : option.Eligible ? "Eligible alternative" : "Excluded")</strong>
+                        @foreach (var issue in option.Blockers) { <div>@issue</div> }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+}
+<p class="text-muted">Illustrative fees are never charged. Electronic times estimate settlement. Check delivery is hypothetical and the lab only processes deposited checks. Eligibility is a snapshot. Recipient account validation, approval and final funding checks still apply.</p>

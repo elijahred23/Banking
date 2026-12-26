@@ -5,6 +5,14 @@
     <span class="badge text-bg-light align-self-start">@entry.Status</span>
 </div>
 <partial name="_AchNav" />
+@if (User.IsInRole(BankSecurity.Operations) && entry.OriginatingBankId == Model.Bank.Id
+    && entry.CreatedBy == LabPolicy.Maker && entry.Status == AchEntryStatus.PendingApproval)
+{
+    <form method="post" asp-controller="Automation" asp-action="Takeover">
+        <button class="btn btn-outline-secondary" name="id" value="@entry.Id">Reserve for manual processing</button>
+    </form>
+}
+@await Component.InvokeAsync("PaymentJourney", new { journey = PaymentJourney.Ach(Model) })
 <partial name="_Processing" model="Model" />
 <partial name="_PaymentAttention" model="PaymentAttentionPolicy.For(entry)" />
 @if (entry.OriginatingBankId == Model.Bank.Id && entry.AchBatchId is Guid batchId)

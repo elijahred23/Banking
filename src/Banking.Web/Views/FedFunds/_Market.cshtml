@@ -1,0 +1,61 @@
+@model FedFundsTradeDeskViewModel
+@{
+    var best = Model.Offers.FirstOrDefault(o => o.Eligible);
+    var verb = Model.Borrow ? "Borrow" : "Lend";
+    var result = Model.Borrow ? "Cost" : "Income";
+}
+<section class="surface p-4 mb-4" data-market-bank="@Model.BankId">
+    <div class="eyebrow">Automated lab desks · @Model.Now.ToString("u")</div>
+    <h2 class="h4">@verb @Model.Amount.ToString("C") · @Model.ValueDate.ToString("MMM d") to @Model.Maturity.ToString("MMM d")</h2>
+    <p>Reference @Model.ReferenceRate.ToString("0.####")% · ACT/360 · Indicative prices update with liquidity and expire every 30 simulated minutes.</p>
+    @if (best != null)
+    {
+        <p class="alert alert-success"><strong>@(Model.Borrow ? "Lowest cost" : "Highest income") · @best.Bank</strong>
+            at @best.Rate.ToString("0.####")% · @result @Model.Cost(best.Rate).ToString("C4")</p>
+    }
+    else
+    {
+        <p class="alert alert-warning">No eligible automated offers. Check the requested size and lender limits.
+            An Approver at the lending bank must establish an active line for the borrowing bank.</p>
+    }
+    <div class="table-responsive"><table class="table align-middle">
+        <thead><tr><th>Counterparty</th><th>Maximum quote</th><th>@(Model.Borrow ? "Ask" : "Bid")</th><th>@result</th><th>Eligibility</th><th>Action</th></tr></thead>
+        <tbody>
+        @foreach (var o in Model.Offers)
+        {
+            <tr>
+                <td><strong>@o.Bank</strong><br /><small>@o.Strategy</small></td>
+                <td>@o.Size.ToString("C0")</td><td>@o.Rate.ToString("0.####")%</td>
+                <td>@Model.Cost(o.Rate).ToString("C4")</td>
+                <td>@(o.Blocker ?? "Within size and credit")</td>
+                <td>
+                    @if (o.Eligible && User.IsInRole(BankSecurity.PaymentCreator))
+                    {
+                        <a class="btn btn-sm btn-outline-primary" asp-action="TradeDesk" asp-route-amount="@Model.Amount"
+                            asp-route-borrow="@Model.Borrow" asp-route-review="@o.BankId">Review terms</a>
+                    }
+                    else if (o.Eligible) { <span>Maker required</span> }
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table></div>
+    @if (Model.Offers.Count > 0)
+    {
+        var remaining = Model.Offers[0].Expires - Model.Now;
+        <p>Current quotes expire at @Model.Offers[0].Expires.ToString("HH:mm") UTC · @remaining.ToString(@"mm\:ss") of lab time remaining.</p>
+    }
+    <small>Size is the desk's indicative maximum before credit checks. Quotes do not reserve cash. Availability and credit are checked again during approval.</small>
+</section>
+<section class="surface p-4 mb-4">
+    <h2 class="h4">Manually published quotes</h2>
+    <p>These are invitations to negotiate. The counterparty responds manually.</p>
+    @if (Model.Quotes.Count == 0) { <p>No active manual quotes.</p> }
+    else
+    {
+<div class="table-responsive"><table class="table"><thead><tr><th>Bank</th><th>Side</th><th>Minimum</th><th>Maximum</th><th>Rate</th><th>Expiry</th><th>Action</th></tr></thead><tbody>
+@foreach (var quote in Model.Quotes)
+{ <tr><td>@Model.BankNames.GetValueOrDefault(quote.BankId, "Participant")</td><td>@quote.Side</td><td>@quote.MinAmount.ToString("C")</td><td>@quote.MaxAmount.ToString("C")</td><td>@quote.Rate.ToString("F4")%</td><td>@quote.ExpiresAt.ToString("u")</td><td>@if (quote.BankId != Model.BankId && User.IsInRole(BankSecurity.PaymentCreator)) { <a asp-action="Create" asp-route-quoteId="@quote.Id">Negotiate from quote</a> }</td></tr> }
+</tbody></table></div>
+    }
+</section>

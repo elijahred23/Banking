@@ -423,6 +423,14 @@ intake, interactive receiver decisions, and new correspondent fee/posting-except
 workflows remain future extensions; existing campaign and case workflows are linked
 from the desk.
 
+## Treasury command center
+
+Open **Treasury → Command center** as Operations. The snapshot starts with the active bank's current master-account cash and projects through midnight UTC. Expand a settlement window to inspect each payment. The first breach tells you when funding is needed. The deepest gap tells you how much is needed to maintain your target across all projected windows. Daylight credit remains separate from cash.
+
+For a learning exercise, set a minimum reserve, then delay projected inflows past close. Compare the new low with the baseline. Try overnight borrowing at the reference rate, check the ACT/360 cost and maturity amount, then compare oldest-first and smallest-first release plans. Refresh after actual settlement to see the new cash position.
+
+The reserve target defaults to zero. Plans are scoped to the current session and bank. Priorities apply to domestic wires awaiting approval. Recommendations do not change queue order, approve payments or authorize borrowing. Use the Fed funds and correspondent workflows for actual lab actions.
+
 ## Scheduled tasks and bank reports
 
 Operations users can open **Tasks & reports** (`/Reports`) to create bank-owned
@@ -631,3 +639,7 @@ NACHA interchange. Incoming and type 98/99 exception downloads are reconstructed
 teaching files. Disputed returns are recorded for investigation without automatic
 re-debits. Suspense resolution and end-of-day close are manual. A clock jump
 creates one overdue recurring draft per active plan and never auto-approves it.
+
+### Hands-free lab
+
+Open **Simulation > Automation** to configure bank-specific role grants and run a fictional Fedwire or FedNow cycle, or ACH payroll. Automation starts disabled. Read the [operator guide and workflow coverage](docs/automation.md) before enabling shared time or human submissions.

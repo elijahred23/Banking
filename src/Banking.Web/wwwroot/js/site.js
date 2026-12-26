@@ -59,3 +59,12 @@ document.addEventListener("click", event => {
         }
     });
 })();
+
+// Keep a single copy of large ISO and NACHA payloads across all steps.
+document.addEventListener("toggle", event => {
+    const step = event.target;
+    if (!step.matches(".journey-step") || !step.open) return;
+    const journey = step.closest(".journey");
+    const evidence = journey.querySelector(".journey-evidence");
+    step.querySelector(".journey-slot").append(evidence);
+}, true);

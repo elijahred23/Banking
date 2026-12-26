@@ -1,11 +1,29 @@
 @model FedFundsTradeDeskViewModel
 @{ ViewData["Title"] = "Federal funds trade desk"; }
-<h1>Federal funds trade desk</h1>
-<p>Indicative offers as of @Model.Now.ToString("u"). Synthetic reference @Model.ReferenceRate.ToString("F4")%. Quotes are invitations to negotiate, not automatic loans or a calculated effective federal funds rate. A proposal still requires counterparty acceptance and independent bilateral approvals.</p>
-<div class="table-responsive"><table class="table"><thead><tr><th>Bank</th><th>Side</th><th>Minimum</th><th>Maximum</th><th>Rate</th><th>Expiry</th><th>Action</th></tr></thead><tbody>
-@foreach (var quote in Model.Quotes)
-{ <tr><td>@Model.BankNames.GetValueOrDefault(quote.BankId, "Participant")</td><td>@quote.Side</td><td>@quote.MinAmount.ToString("C")</td><td>@quote.MaxAmount.ToString("C")</td><td>@quote.Rate.ToString("F4")%</td><td>@quote.ExpiresAt.ToString("u")</td><td>@if (quote.BankId != Model.BankId && User.IsInRole(BankSecurity.PaymentCreator)) { <a asp-action="Create" asp-route-quoteId="@quote.Id">Negotiate from quote</a> }</td></tr> }
-</tbody></table></div>
+<div class="page-heading">
+    <div><div class="eyebrow">@Model.BankNames[Model.BankId] · Overnight USD</div><h1>Federal funds trade desk</h1></div>
+    <a asp-action="Index" class="btn btn-outline-primary">Positions and credit limits</a>
+</div>
+<form method="get" asp-action="TradeDesk" class="row align-items-end g-3 mb-4">
+    <div class="col-md-3"><label for="side">Your bank wants to</label>
+        <select id="side" name="borrow" class="form-select">
+            <option value="true" selected="@Model.Borrow">Borrow</option>
+            <option value="false" selected="@(!Model.Borrow)">Lend</option>
+        </select>
+    </div>
+    <div class="col-md-4"><label for="amount">Principal (USD)</label>
+        <input type="number" class="form-control" id="amount" name="amount" min="10000" max="5000000"
+            step=".0001" value="@Model.Amount" required /></div>
+    <div class="col-md-3"><button class="btn btn-primary">Compare offers</button></div>
+</form>
+<span id="market-status" role="status">Snapshot</span>
+<div id="market-board" data-url="@Url.Action("TradeDesk", new { Model.Amount, Model.Borrow, refresh = true })">
+    <partial name="_Market" model="Model" />
+</div>
+@section Scripts {
+    <script src="~/lib/signalr/signalr.min.js"></script>
+    <script src="~/js/fed-funds-market.js" asp-append-version="true"></script>
+}
 @if (User.IsInRole(BankSecurity.PaymentCreator))
 {
 <h2>Publish indicative quote</h2><p>Expires after one simulated day. Publication does not reserve credit or reserves.</p>

@@ -11,6 +11,7 @@ builder.Services.AddSignalR();
 builder.Services.AddSingleton<WireUpdateTracker>();
 builder.Services.AddHostedService<WireUpdateBroadcaster>();
 builder.Services.AddHostedService<OutboxPublisher>();
+builder.Services.AddHostedService<Banking.Web.LabCoordinator>();
 builder.Services.AddHostedService<BankReportWorker>();
 builder.Services.AddHostedService<StatementWorker>();
 builder.Services.AddScoped<LearningEvidenceService>();
@@ -64,6 +65,7 @@ app.UseAuthorization();
 
 app.MapStaticAssets();
 app.MapHub<WireUpdatesHub>("/hubs/wires");
+app.MapHub<FedFundsMarketHub>("/hubs/fed-funds");
 
 app.MapControllerRoute(
     name: "default",

@@ -1,0 +1,29 @@
+@model MarketReview
+@{
+    ViewData["Title"] = "Review overnight trade";
+    var b = Model.Board;
+    var o = Model.Offer;
+}
+<div class="eyebrow">Simulated counterparty · @o.Strategy</div>
+<h1>@(b.Borrow ? "Borrow from" : "Lend to") @o.Bank</h1>
+<section class="surface p-4 mb-4">
+    <h2 class="h4">@b.Amount.ToString("C") · @b.ValueDate.ToString("MMM d, yyyy") to @b.Maturity.ToString("MMM d, yyyy")</h2>
+    <p>Quoted @o.Rate.ToString("0.####")% · @(b.Borrow ? "Cost" : "Income") @b.Cost(o.Rate).ToString("C4") at the quoted rate.
+        Expires @o.Expires.ToString("u") on the simulation clock.</p>
+    <p>@(b.Borrow ? "The lender accepts rates at or above its ask." : "The borrower accepts rates at or below its bid.")
+        An unfavorable price creates a rejected proposal in trade history.</p>
+    <form asp-action="MarketProposal" method="post">
+        <input type="hidden" name="origin" value="@b.BankId" />
+        <input type="hidden" name="RequestId" value="@Model.RequestId" />
+        <input type="hidden" name="DeskId" value="@o.BankId" />
+        <input type="hidden" name="Borrow" value="@b.Borrow.ToString()" />
+        <input type="hidden" name="Amount" value="@b.Amount" />
+        <input type="hidden" name="QuoteRate" value="@o.Rate" />
+        <input type="hidden" name="Expires" value="@o.Expires.ToString("O")" />
+        <label for="rate">Proposed annual rate (%)</label>
+        <input class="form-control mb-3" id="rate" name="ProposedRate" type="number" step=".00000001" min="0" max="100" required value="@o.Rate" />
+        <p>Your independent approver and the simulated counterparty reviewer must approve before funding. Only final Fedwire settlement moves cash.</p>
+        <button class="btn btn-primary">Submit proposal</button>
+        <a asp-action="TradeDesk" asp-route-borrow="@b.Borrow" asp-route-amount="@b.Amount" class="btn btn-outline-primary">Back to market</a>
+    </form>
+</section>

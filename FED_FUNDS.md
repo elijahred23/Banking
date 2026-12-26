@@ -2,6 +2,18 @@
 
 This subsystem simulates unsecured bilateral USD overnight loans between eligible US lab banks. It is not a production trading platform, an official rate calculation, or the Federal Reserve discount window. The five network participants seeded by Web can trade without additional databases or applications.
 
+## Trade with an automated lab desk
+
+Open **Treasury → Fed funds & liquidity → Trade desk & quotes**. Choose your side and a principal from $10,000 through $5 million. The board ranks eligible desks by price and calculates interest through the next business day. The Treasury Command Center also links to the market using the scenario amount or projected shortfall, capped to the comparison range.
+
+1. As First Prairie's Approver, set an active credit line of $1 million for Central Oklahoma. Skip this step if sufficient approved credit already exists.
+2. As Central Oklahoma's Maker, compare borrowing $250,000. Review First Prairie's terms. Try a rate below its ask to see a rejection, then submit a fresh proposal at the quoted rate.
+3. As a different Central Oklahoma Approver, approve the accepted trade. The Treasury worker rechecks the simulated desk's capacity, value date and credit. Its reviewer has a separate identity from the automated maker. Review the trade history, then follow funding and repayment through the usual Fedwire workflow.
+
+The five seeded routing numbers participate by default. Set the shared `FedFunds:AutomatedRoutingNumbers` configuration array to restrict the participants, or use an empty array to disable the automated market. Keep Web and the Treasury worker configured alike. Manual quotes and ordinary bilateral proposals remain human-managed.
+
+Automated quotes are calculated on demand from synthetic spreads, reserve buffers and pending loan commitments. Prices change with liquidity. Sizes are rounded down to public bands. The board checks every 15 seconds and listens for manual quote publications over SignalR. The simulation clock controls expiry. Stale terms require a refresh. The simulated reviewer retains an accepted price while rechecking size and credit. No credit limits are created automatically.
+
 ## Run the complete workflow
 
 Start SQL Server and RabbitMQ using the existing lab configuration. Run Web first to apply the idempotent upgrade, then run the existing WireService, MessageManager, and FedwireSimulator hosts plus the new Treasury worker:

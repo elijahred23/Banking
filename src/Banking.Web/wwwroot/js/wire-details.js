@@ -200,7 +200,16 @@
                 cache: "no-store"
             });
             if (!response.ok) throw new Error(`Wire refresh failed (${response.status})`);
-            content.innerHTML = await response.text();
+            const html = await response.text();
+            const active = content.querySelector(".journey-step[open]")?.dataset.step;
+            const panels = Array.from(content.querySelectorAll(".journey-evidence details"), panel => panel.open);
+            content.innerHTML = html;
+            const selected = Array.from(content.querySelectorAll(".journey-step"))
+                .find(step => step.dataset.step === active);
+            if (selected) selected.open = true;
+            content.querySelectorAll(".journey-evidence details").forEach((panel, i) => {
+                panel.open = Boolean(panels[i]);
+            });
             wireMessageActions(content);
             highlightXml(content);
             setConnectionState(`Live · updated ${new Date().toLocaleTimeString()}`, true);

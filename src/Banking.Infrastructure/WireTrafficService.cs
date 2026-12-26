@@ -36,7 +36,7 @@ public sealed class WireTrafficService(IDbContextFactory<BankingDbContext> facto
                 db.OutboxMessages.Add(Outbox.Message(Queues.WireCreated, new WireCreated(wire.Id), bankId));
             }
             var outstanding = await db.WireTransfers.CountAsync(x => x.BankId == bankId
-                && x.CreatedBy == WireTraffic.Maker && x.Status != WireStatus.Settled
+                && (x.CreatedBy == WireTraffic.Maker || x.CreatedBy == LabPolicy.Maker) && x.Status != WireStatus.Settled
                 && x.Status != WireStatus.Rejected && x.Status != WireStatus.Returned, token);
             if (settings?.RemainingRuns == 0) state.IsPaused = true;
             if (!state.IsPaused && state.CurrentUtc <= now && outstanding < 5)

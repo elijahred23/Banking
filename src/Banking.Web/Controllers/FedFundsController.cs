@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Banking.Web.Realtime;
+using Microsoft.AspNetCore.SignalR;
 
 namespace Banking.Web.Controllers;
 
@@ -23,22 +25,72 @@ public sealed class FedFundsController(IDbContextFactory<BankingDbContext> facto
         return View(new FedFundsDashboardViewModel(bank, DateOnly.FromDateTime(now.UtcDateTime), options.Value.ReferenceRate,
             await reports.PositionsAsync(bankId, ct), lines, await Names(db, ct), await reports.LiquidityAsync(bankId, ct)));
     }
-    public async Task<IActionResult> TradeDesk(CancellationToken ct)
+    [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> TradeDesk(CancellationToken ct, decimal amount = 250000m,
+        bool borrow = true, bool refresh = false, Guid? review = null)
     {
+        if (!ModelState.IsValid || amount is < FedFundsMarket.Minimum or > FedFundsMarket.Maximum ||
+            decimal.Round(amount, 4) != amount)
+        {
+            if (refresh) return BadRequest();
+            TempData["Error"] = "Compare between $10,000 and $5,000,000 with up to four decimal places.";
+            return RedirectToAction(nameof(TradeDesk));
+        }
         await using var db = await factory.CreateDbContextAsync(ct);
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, ct);
         var now = await Clock(db, ct);
-        return View(new FedFundsTradeDeskViewModel(bankId, now, options.Value.ReferenceRate,
-            await db.FedFundsQuotes.AsNoTracking().Where(x => x.ExpiresAt > now).OrderBy(x => x.Rate).ToListAsync(ct), await Names(db, ct)));
+        var value = FedFundsMarket.ValueDate(now, options.Value.Holidays);
+        var offers = await trades.OffersAsync(db, bankId, amount, now, ct);
+        var board = new FedFundsTradeDeskViewModel(bankId, now, options.Value.ReferenceRate,
+            await db.FedFundsQuotes.AsNoTracking().Where(x => x.ExpiresAt > now).OrderBy(x => x.Rate).ToListAsync(ct),
+            await Names(db, ct), amount, borrow, value, FedFundsPolicy.NextBusinessDay(value, options.Value.Holidays),
+            offers.Where(o => o.Borrow == borrow).OrderByDescending(o => o.Eligible)
+                .ThenBy(o => borrow ? o.Rate : -o.Rate).ThenBy(o => o.Bank).ToList());
+        if (refresh) return PartialView("_Market", board);
+        if (review.HasValue)
+        {
+            if (!User.IsInRole(BankSecurity.PaymentCreator)) return Forbid();
+            var offer = board.Offers.SingleOrDefault(o => o.BankId == review && o.Eligible);
+            if (offer != null) return View("MarketReview", new MarketReview(board, offer, Guid.NewGuid()));
+            TempData["Error"] = "That desk is no longer eligible. Review the latest offers.";
+            return RedirectToAction(nameof(TradeDesk), new { amount, borrow });
+        }
+        return View(board);
+    }
+
+    [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentCreator)]
+    public async Task<IActionResult> MarketProposal(MarketOrder order, Guid origin, CancellationToken ct)
+    {
+        if (!ModelState.IsValid) return BadRequest("Invalid proposal. Refresh the trade desk.");
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var bankId = await ActiveBank.ResolveAsync(HttpContext, db, ct);
+        if (origin != bankId) return BadRequest("The active bank changed. Reopen the market for this bank.");
+        try
+        {
+            var id = await trades.ProposeMarketAsync(Actor(bankId), order, ct);
+            return RedirectToAction(nameof(Details), new { id });
+        }
+        catch (InvalidOperationException ex)
+        {
+            TempData["Error"] = ex.Message;
+            return RedirectToAction(nameof(TradeDesk), new { order.Amount, order.Borrow });
+        }
     }
     [HttpGet, Authorize(Roles = BankSecurity.PaymentCreator)]
-    public async Task<IActionResult> Create(Guid? quoteId, CancellationToken ct)
+    public async Task<IActionResult> Create(Guid? quoteId, CancellationToken ct,
+        decimal? plannedAmount = null, decimal? plannedRate = null, bool borrowFunds = true)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, ct);
         var now = await Clock(db, ct);
         var model = new CreateFedFundsViewModel { ValueDate = DateOnly.FromDateTime(now.UtcDateTime) };
         while (!FedFundsPolicy.IsBusinessDay(model.ValueDate, options.Value.Holidays)) model.ValueDate = model.ValueDate.AddDays(1);
+        if (quoteId == null && plannedAmount is > 0 and <= 999999999999999m && plannedRate is >= 0 and <= 100)
+        {
+            model.Borrow = borrowFunds;
+            model.Principal = plannedAmount.Value;
+            model.AnnualRate = plannedRate;
+        }
         if (quoteId is not null)
         {
             var quote = await db.FedFundsQuotes.AsNoTracking().SingleOrDefaultAsync(x => x.Id == quoteId && x.BankId != bankId && x.ExpiresAt > now, ct);
@@ -111,12 +163,16 @@ public sealed class FedFundsController(IDbContextFactory<BankingDbContext> facto
         return RedirectToAction(nameof(Index));
     }
     [HttpPost, ValidateAntiForgeryToken, Authorize(Roles = BankSecurity.PaymentCreator)]
-    public async Task<IActionResult> Quote(FedFundsQuoteViewModel model, CancellationToken ct)
+    public async Task<IActionResult> Quote(FedFundsQuoteViewModel model, CancellationToken ct,
+        [FromServices] IHubContext<FedFundsMarketHub> hub)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, ct);
         if (!ModelState.IsValid) { TempData["Error"] = "Enter valid quote amounts and rate."; return RedirectToAction(nameof(TradeDesk)); }
-        try { await trades.PublishQuoteAsync(Actor(bankId), model.Side, model.MinAmount, model.MaxAmount, model.Rate, ct); }
+        try {
+            await trades.PublishQuoteAsync(Actor(bankId), model.Side, model.MinAmount, model.MaxAmount, model.Rate, ct);
+            await hub.Clients.All.SendAsync("MarketChanged", ct);
+        }
         catch (InvalidOperationException ex) { TempData["Error"] = ex.Message; }
         return RedirectToAction(nameof(TradeDesk));
     }

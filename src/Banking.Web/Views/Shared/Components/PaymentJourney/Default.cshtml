@@ -1,0 +1,75 @@
+@model PaymentJourney
+@{ JourneyStep? previous = null; }
+<section class="surface p-4 mb-4 journey" aria-label="Payment journey">
+    <div class="eyebrow">@Model.Bank.Name · @Model.Rail · @Model.Status</div>
+    <h2 class="h4">Payment journey</h2>
+    <p>Select a step to inspect the evidence. Elapsed time uses consecutive recorded milestones. Unconfirmed means there is no direct evidence yet.</p>
+    <ol class="journey-track">
+    @foreach (var step in Model.Steps)
+    {
+        var elapsed = previous?.LabClock == step.LabClock ? step.At - previous.At : null;
+        var symbol = step.State switch { "Complete" => "✓", "Pending" => "●", "Rejected" or "Review" or "Returned" => "!", _ => "○" };
+        <li>
+            <details class="journey-step" name="journey" data-step="@step.Name" data-state="@step.State">
+                <summary><span aria-hidden="true">@symbol</span><strong>@step.Name</strong><span>@step.State</span></summary>
+                <div class="journey-body">
+                    <p><strong>@Model.Bank.Name · @step.Actor</strong><br />
+                        @(step.At?.ToString("yyyy-MM-dd HH:mm:ss.fff zzz") ?? "Time unavailable")
+                        @if (step.LabClock && step.At.HasValue) { <span> · Lab clock</span> }
+                        @if (elapsed is TimeSpan time && time >= TimeSpan.Zero)
+                        {
+                            <span> · +@time.ToString("g") since previous timed step</span>
+                        }
+                    </p>
+                    <p>@step.Evidence</p>
+                    <dl>
+                        <dt>Business rule</dt><dd>@step.Rule</dd>
+                        <dt>What could go wrong?</dt><dd>@step.Risk</dd>
+                    </dl>
+                    <div class="journey-slot"></div>
+                </div>
+            </details>
+        </li>
+        if (step.At.HasValue) previous = step;
+    }
+    </ol>
+    <div class="journey-evidence">
+        <h3 class="h6">Evidence for the entire payment</h3>
+        <p>Records may come from later steps. Employee names appear where recorded. Times may use different lab and system clocks.</p>
+        <details>
+            <summary>Messages and responses (@Model.Messages.Count)</summary>
+            @if (Model.Messages.Count == 0) { <p>No visible payloads or responses recorded.</p> }
+            @foreach (var message in Model.Messages)
+            {
+                <strong>@message.Label</strong>
+                <pre class="payload-viewer">@message.Body</pre>
+            }
+        </details>
+        <details>
+            <summary>Balances before and after (@Model.Receipts.Count)</summary>
+            @if (Model.Receipts.Count == 0) { <p>No balance receipts recorded. A hold can change available funds without changing the ledger.</p> }
+            @foreach (var r in Model.Receipts)
+            {
+                <p>@r.CreatedDate.ToString("u") · @r.Movement · @r.AccountLabel<br />
+                    Before <strong>@r.Before.ToString("C")</strong> → After <strong>@r.After.ToString("C")</strong> · Change @r.Delta.ToString("C")</p>
+            }
+        </details>
+        <details>
+            <summary>Journal lines (@Model.Lines.Count)</summary>
+            @if (Model.Lines.Count == 0) { <p>No journal lines visible for this bank.</p> }
+            @foreach (var group in Model.Lines.GroupBy(l => l.Journal))
+            {
+                <code>@group.Key</code>
+                <div class="table-responsive"><table class="table">
+                    <thead><tr><th>Account</th><th>Debit</th><th>Credit</th><th>Recorded</th></tr></thead>
+                    <tbody>
+                    @foreach (var line in group)
+                    {
+                        <tr><td>@line.Account</td><td>@line.Debit.ToString("C")</td><td>@line.Credit.ToString("C")</td><td>@line.At.ToString("u")</td></tr>
+                    }
+                    </tbody>
+                </table></div>
+            }
+        </details>
+    </div>
+</section>

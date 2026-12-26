@@ -27,6 +27,11 @@ public sealed class PaymentReconciliationService(IDbContextFactory<BankingDbCont
     public async Task<PaymentReconciliationResult> ReconcileAsync(Guid bankId, CancellationToken token)
     {
         await using var db = await dbFactory.CreateDbContextAsync(token);
+        return await ReconcileAsync(db, bankId, token);
+    }
+
+    public static async Task<PaymentReconciliationResult> ReconcileAsync(BankingDbContext db, Guid bankId, CancellationToken token)
+    {
         var pendingOutbox = await db.OutboxMessages.CountAsync(x => x.BankId == bankId
             && x.PublishedDate == null, token);
         var deadLetters = await db.DeadLetterMessages.CountAsync(x => x.BankId == bankId
