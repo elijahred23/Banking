@@ -18,6 +18,8 @@
         <p>Lab snapshot @Time(s.Now) · Forecast through @s.Now.UtcDateTime.ToString("MMM d") at 24:00 UTC</p>
     </div>
     <div class="page-actions">
+        <a class="btn btn-outline-primary" asp-controller="Reports" asp-action="Task" asp-route-kind="TreasuryReview">Schedule treasury review</a>
+        <a class="btn btn-outline-primary" asp-controller="Reports" asp-action="Index" asp-route-kind="TreasuryReview">Saved reviews</a>
         <a class="btn btn-outline-primary" asp-controller="Reserve" asp-action="Index">Reserve ledger</a>
         <a class="btn btn-primary" asp-action="Index">Refresh snapshot</a>
     </div>

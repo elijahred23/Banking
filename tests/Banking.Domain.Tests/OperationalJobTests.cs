@@ -6,10 +6,11 @@ namespace Banking.Domain.Tests;
 public sealed class OperationalJobTests
 {
     [Fact]
-    public void AllTwelveJobKindsHaveDescriptionsAndValidSchedules()
+    public void AllJobKindsHaveDescriptionsAndValidSchedules()
     {
         var jobs = Enum.GetValues<BankReportKind>().Where(ReportSchedulePolicy.IsOperational).ToList();
-        Assert.Equal(12, jobs.Count);
+        Assert.Equal(13, jobs.Count);
+        Assert.Contains(BankReportKind.TreasuryReview, jobs);
         foreach (var kind in jobs)
         {
             Assert.True(kind.ToString().Length <= 24);
@@ -18,6 +19,30 @@ public sealed class OperationalJobTests
             Assert.True(Enum.IsDefined(ReportSchedulePolicy.DefaultFrequency(kind)));
         }
     }
+    [Fact]
+    public void TreasuryComparisonOnlyCountsWindowsDueAtObservation()
+    {
+        var start = new DateTimeOffset(2026, 6, 9, 9, 0, 0, TimeSpan.Zero);
+        var snapshot = new TreasuryPackage(500m, [new(start.AddHours(1), 350m), new(start.AddHours(2), 625m)], []);
+        Assert.Equal(500m, snapshot.ExpectedAt(start));
+        Assert.Equal(350m, snapshot.ExpectedAt(start.AddHours(1)));
+        Assert.Equal(625m, snapshot.ExpectedAt(start.AddDays(1)));
+    }
+
+    [Fact]
+    public void DueTodayIsDistinctFromOverdueOrFailedRepayment()
+    {
+        var today = new DateOnly(2026, 6, 9);
+        var trade = new FedFundsTrade { Status = FedFundsTradeStatus.MaturityDue, MaturityDate = today };
+        Assert.Null(TreasuryReviewPolicy.ExceptionReason(trade, today));
+        Assert.Equal("Maturity overdue", TreasuryReviewPolicy.ExceptionReason(trade, today.AddDays(1)));
+        trade.Obligations.Add(new FedFundsPaymentObligation
+            { Type = FedFundsObligationType.Principal, Status = FedFundsObligationStatus.Failed });
+        Assert.Equal("Repayment failed", TreasuryReviewPolicy.ExceptionReason(trade, today));
+        trade.Status = FedFundsTradeStatus.Repaid;
+        Assert.Null(TreasuryReviewPolicy.ExceptionReason(trade, today.AddDays(1)));
+    }
+
     [Fact]
     public void StuckDetectionUsesLastWireEventAndSkipsFutureAchAndApprovals()
     {

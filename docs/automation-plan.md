@@ -80,3 +80,48 @@ dotnet build Banking.slnx --no-restore
 dotnet test Banking.slnx --no-build --no-restore
 git diff --check
 ~~~
+
+## Next automation roadmap
+
+This is proposed work for the learning simulator. See the [operator guide](automation.md) for shipped capabilities. Bank day already generates wires and payroll, runs overnight lending, requests reports and opens selected exception cases. The next goal is to let a learner leave the lab running and return to an explanation of what finished, what stalled and which decisions still need a person.
+
+### 1. Explain and follow up on unfinished days
+
+Start here because reaching the generation budget can trigger a close snapshot while payments are still moving.
+
+1. Add a read-only progress view to Simulation > Automation. For the active bank and simulation date, group enrolled items by rail and show outstanding approvals, holds, unknown outcomes, future settlement dates, pending beneficiary posting and unresolved cases. Link each blocker to its evidence and identify the responsible role. Show the last observation time.
+2. Add a domain policy in `Banking.Domain` that classifies each item from durable workflow evidence. Track delivery, acceptance, settlement and posting separately. A rejected payment with an outstanding hold still needs attention. A future-dated ACH batch is scheduled work. Missing evidence stays unknown.
+3. In `LabCoordinator`, evaluate the same policy during running and draining ticks. Keep the existing budget snapshot. When the day's enrolled work first clears all blockers and reconciliation passes, request one follow-up report through the existing report worker. Persist pending requests across date changes and restarts. Deduplicate by bank, business date and report purpose. Retry a busy task on a later tick.
+4. Preserve both snapshots. Flag later returns or discrepancies in live activity and link them to the original day. Preserve quarantine on mismatches. Never certify close or advance shared time based on this report.
+
+**Demo** — Delay wire settlement past the budget, restart the web host and deliver the outcome twice. The first snapshot remains unchanged. After posting and reconciliation there is exactly one follow-up. Repeat with a rejection and verify the hold must clear. A second bank sees none of the first bank's evidence.
+
+### 2. Automate exception triage
+
+Extend `LabRecovery` with configurable wall-time thresholds for stalled processing and missing responses. Use simulation time for rail deadlines. In Suggest mode show the proposed case and reason. With automatic Operations, open one case per bank, item and incident, append new evidence and escalate overdue cases in the existing queue. Suppress repeated alerts for the same incident. Keep uncertain outcomes, shared files and manual takeovers outside automatic replay.
+
+**Demo** — Stop a worker, allow several ticks and restart it. Verify one case, no duplicate payment and a recovery event. Leave closure to the operator.
+
+### 3. Add opt-in workflows one at a time
+
+Ship each row separately, starting in Suggest mode. Require explicit enrollment and separate authority at each participating bank. Reuse existing commands, limits and worker contracts.
+
+| Order | Workflow | Automated exercise | Release evidence |
+| --- | --- | --- | --- |
+| 1 | Requests for payment | Generate a fictional request and simulate acceptance, decline or expiry under receiver grants | An accepted request links to a separately authorized payment. Duplicate responses cannot initiate another payment |
+| 2 | Checks | Present seeded checks in image cash letters and exercise duplicate and return scenarios | Trace provisional credit, cutoff decisions and balanced return entries through both banks' scoped views |
+| 3 | SWIFT | Select an authorized correspondent route and submit through independent approval | Preserve CBPR+ messages, route decisions and settlement journals. Unknown outcomes go to review |
+| 4 | Investigations and cancellations | Draft correlated replies for known fixtures and flag approaching deadlines | A cancellation response alone never reverses accounting |
+| 5 | Treasury and statements | Compare forecast to actual cash, flag maturity exceptions and prepare statement packages | Show matched positions and delivery history. Keep new borrowing and external delivery manual |
+
+### 4. Run repeatable multi-day exercises
+
+Allow Operations to save a seed, participating profiles, budgets, scenario mix and bounded date horizon. Require each bank's own grants and existing shared-clock consent. Preview conflicts with independent studios. Record scenario choices and observed outcomes under a run ID. Reruns create fresh items and preserve prior evidence. Compare expected outcomes with actual cases, holds and balanced journals by rail.
+
+**Release exercise** — Run three simulated banking days with two participating banks, valid clock consent from all affected banks, a delayed outcome, an ACH return and a worker restart. Revoke one grant mid-run and take over one item. Verify zero unauthorized actions, duplicate postings or unexplained journal differences. Confirm emergency stop prevents new decisions while committed work remains visible.
+
+### Delivery gates
+
+- First PR covers the read-only view, classification policy and focused tests in `LabAutomationTests`. Defer report writes until classifications are verified against live worker evidence.
+- For each write path, recheck bank, grants, takeover, lease and current state inside the transaction. Commit the decision and any outbox work atomically. Test concurrent ticks and crashes around commit.
+- Follow `database/AGENTS.md` for durable changes. Apply the release checklist above to each increment and update the operator guide only as features ship.

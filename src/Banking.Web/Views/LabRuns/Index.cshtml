@@ -1,0 +1,114 @@
+@model Banking.Web.Controllers.RunPage
+@{
+    ViewData["Title"] = "Multi-day exercises";
+    var authorized = LabRunPlan.Authorized(Model.Profile);
+    var running = Model.Profile.Rail == LabRunPlan.Rail && Model.Profile.State is "Running" or "Paused";
+}
+<header class="page-heading mb-4">
+    <div><div class="eyebrow">@Model.Bank / Learning simulator</div><h1>Multi-day exercises</h1>
+    <p>Save a plan, preview the banking dates and compare repeated runs against live payment evidence.</p></div>
+    <a class="btn btn-outline-secondary" asp-controller="Automation" asp-action="Index">Grants and run controls</a>
+</header>
+<div class="row g-4 mb-4">
+<section class="col-lg-5">
+    <div class="card card-body">
+    <h2 class="h4">New plan</h2>
+    <form asp-action="Save" method="post">
+        <label class="form-label d-block">Name
+            <input class="form-control" name="Title" maxlength="100" value="Three banking days" required />
+        </label>
+        <div class="row g-2">
+            <label class="col-sm-6">Seed<input class="form-control" type="number" name="Seed" value="42" required /></label>
+            <label class="col-sm-6">Banking days<input class="form-control" type="number" name="Days" value="3" min="1" max="15" required /></label>
+            <label class="col-sm-6">Items per day<input class="form-control" type="number" name="Count" value="6" min="1" max="24" required /></label>
+            <label class="col-sm-6">Daily USD limit<input class="form-control" type="number" name="Budget" value="6000" min="1" max="1000000" step=".01" required /></label>
+        </div>
+        <label class="form-label d-block mt-3">Scenario mix
+            <select name="Mix" class="form-select">
+                <option value="Exceptions">Wire incidents and ACH returns or corrections</option>
+                <option value="Normal">Normal Fedwire, FedNow and ACH payroll</option>
+                <option value="Wires">Normal Fedwire and FedNow only</option>
+            </select>
+        </label>
+        <fieldset class="mb-3"><legend class="h6">Receiving banks</legend>
+            @foreach (var peer in Model.Peers)
+            {
+                <label class="d-block"><input type="checkbox" name="Peers" value="@peer.Id" />
+                    @peer.Name &middot; @(peer.Ready ? "Participating" : "Awaiting participation")</label>
+            }
+        </fieldset>
+        <button class="btn btn-primary">Save and preview</button>
+    </form>
+    </div>
+    <h2 class="h5 mt-4">Saved plans</h2>
+    @foreach (var saved in Model.Plans)
+    {
+        <a class="d-block mb-2" asp-action="Index" asp-route-planId="@saved.Id">@saved.Title &middot; @saved.CreatedAt.ToString("u")</a>
+    }
+</section>
+<section class="col-lg-7">
+    @if (Model.Plan is { } plan && Model.Selected is { } selected)
+    {
+        var dates = plan.Dates(Model.First);
+        var targets = Model.Peers.Where(x => plan.Peers.Contains(x.Id)).ToList();
+        <div class="card card-body">
+            <div class="eyebrow">Preview / @plan.Mix</div>
+            <h2 class="h4">@selected.Title</h2>
+            <p>Seed @plan.Seed &middot; @plan.Count items and up to @plan.Budget.ToString("C") each banking day.
+                @Model.Profile.Seconds seconds per tick, @Model.Profile.Pending pending items maximum.</p>
+            <p>Receiving banks &middot; @string.Join(", ", targets.Select(x => x.Name))</p>
+            @if (targets.Count != plan.Peers.Length || targets.Any(x => !x.Ready))
+            {
+                <p class="alert alert-warning">Generation waits for the selected receiver to run or drain with automatic Network and Operations.</p>
+            }
+            <p><strong>@Model.Consenting of @Model.Banks</strong> banks have clock consent and participation through the final date, assuming this schedule starts.
+                Automatic advancement requires every bank. Starting does not grant consent. Operations can advance dates manually.</p>
+            <p>Existing daily usage is preserved. A used date moves the start to the next banking day. Payroll needs seeded company and employee accounts. Missing routes and amounts above the remaining budget are recorded as skipped.</p>
+            @foreach (var day in Enumerable.Range(0, dates.Length))
+            {
+                <details class="mb-2">
+                    <summary>Day @(day + 1) &middot; @dates[day].ToString("ddd, MMM d yyyy")</summary>
+                    <ol>
+                    @for (var n = 0; n < plan.Count; n++)
+                    {
+                        var slot = plan.Slot(day, n);
+                        <li>@slot.Rail &middot; @slot.Fixture &middot; @(targets.FirstOrDefault(t => t.Id == slot.Peer)?.Name ?? "Unavailable")
+                            &rarr; @slot.Expected</li>
+                    }
+                    </ol>
+                </details>
+            }
+            @if (!Model.Domestic || !authorized || running || Model.Profile.State == "Quarantined")
+            {
+                <p class="alert alert-info">Start from a US bank with all five automatic grants. Drain or stop an active campaign first. Resolve any quarantine before restarting.</p>
+            }
+            else
+            {
+                <form asp-action="Start" method="post" class="mt-3">
+                    <input type="hidden" name="planId" value="@selected.Id" />
+                    <input type="hidden" name="controlId" value="@Model.ControlId" />
+                    <input type="hidden" name="first" value="@Model.First.ToString("yyyy-MM-dd")" />
+                    @if (Model.Conflicts.Length > 0)
+                    {
+                        <label class="alert alert-warning d-block"><input type="checkbox" name="overlap" value="true" required />
+                            Keep @string.Join(", ", Model.Conflicts) running independently. This can affect funding and outcomes.</label>
+                    }
+                    <label class="d-block mb-3"><input type="checkbox" name="replace" value="true" required />
+                        Replace this bank's @Model.Profile.State schedule. Start fresh simulated payments and keep human work manual.</label>
+                    <button class="btn btn-primary">Start a new run</button>
+                </form>
+            }
+            <small class="mt-3">The seed repeats scenario choices. Funding, account availability and worker timing can change results. No automatic borrowing is added.</small>
+        </div>
+    }
+    else { <p>Save a plan to preview its dates, participants and scenarios.</p> }
+</section>
+</div>
+<section class="card card-body">
+    <h2 class="h4">Run history</h2>
+    @if (Model.Runs.Count == 0) { <p>No runs yet at this bank.</p> }
+    @foreach (var run in Model.Runs)
+    {
+        <a class="d-block mb-2" asp-action="Details" asp-route-id="@run.Id">@run.Title &middot; @run.FirstDate.ToString("yyyy-MM-dd") &middot; @run.PlannedDays days &middot; @run.Id.ToString("N")[..8]</a>
+    }
+</section>

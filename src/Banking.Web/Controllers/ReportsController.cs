@@ -117,6 +117,23 @@ public sealed class ReportsController(IDbContextFactory<BankingDbContext> factor
     }
 
     [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> Draft(Guid id, Guid accountId, CancellationToken token)
+    {
+        await using var db = await factory.CreateDbContextAsync(token);
+        var bank = await ActiveBank.ResolveAsync(HttpContext, db, token);
+        var json = await db.BankReportRuns.AsNoTracking().Where(r => r.Id == id && r.BankId == bank
+            && r.Kind == BankReportKind.TreasuryReview && r.Status == ReportRunStatus.Succeeded)
+            .Select(r => r.ReportJson).SingleOrDefaultAsync(token);
+        if (json == null || !await db.CorrespondentAccounts.AnyAsync(a => a.Id == accountId && a.IssuerBankId == bank, token))
+            return NotFound();
+        var report = JsonSerializer.Deserialize<BankReportDocument>(json);
+        if (report?.BankId != bank) return NotFound();
+        var draft = report.Treasury?.Drafts.SingleOrDefault(x => x.AccountId == accountId);
+        if (draft == null) return NotFound();
+        return File(Encoding.UTF8.GetBytes(draft.Xml), "application/xml", $"draft-{id:N}-{accountId:N}.xml");
+    }
+
+    [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> Download(Guid id, CancellationToken token)
     {
         await using var db = await factory.CreateDbContextAsync(token);

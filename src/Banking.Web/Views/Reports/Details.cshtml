@@ -14,11 +14,35 @@
 {
     <div class="report-scope mb-4"><strong>Captured @report.CapturedAt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")</strong><p>@report.Scope</p><small>Activity window: @report.PeriodFrom.ToString("yyyy-MM-dd HH:mm 'UTC'") → @report.PeriodTo.ToString("yyyy-MM-dd HH:mm 'UTC'") · Lab clock: @report.LabTime.ToString("yyyy-MM-dd HH:mm 'UTC'")</small></div>
     <section class="report-metrics mb-4" aria-label="Report totals">@foreach (var metric in report.Metrics) { <article class="surface"><span>@metric.Label</span><strong>@metric.Value</strong><small>@metric.Hint</small></article> }</section>
+    @if (report.Treasury is { } package)
+    {
+        <section class="surface report-panel mb-4" aria-labelledby="draft-heading">
+            <h2 class="h4" id="draft-heading">Statement drafts</h2>
+            <p>Masked lab XML for the last completed UTC day. Accounts opened today use an intraday preview.
+                These drafts have no issued sequence or delivery. Existing statement schedules continue independently.</p>
+            @if (package.Drafts.Count == 0)
+            {
+                <p>No eligible issuer drafts. Check account ownership and control findings below.</p>
+            }
+            @foreach (var draft in package.Drafts)
+            {
+                <article class="border-top py-3">
+                    <strong>@draft.Number</strong>
+                    <p>@draft.Start.ToString("u") to @draft.End.ToString("u") &middot; @draft.Entries booked entries</p>
+                    <p>Opening @draft.Opening.ToString("C") &middot; Credits @draft.Credits.ToString("C") &middot;
+                        Debits @draft.Debits.ToString("C") &middot; Closing @draft.Closing.ToString("C")</p>
+                    <a class="btn btn-sm btn-outline-primary" asp-action="Draft" asp-route-id="@Model.Run.Id" asp-route-accountId="@draft.AccountId">Download draft XML</a>
+                    <a class="btn btn-sm btn-outline-secondary" asp-controller="Statements" asp-action="Account" asp-route-id="@draft.AccountId">Review issuer account</a>
+                </article>
+            }
+            <a asp-controller="Treasury" asp-action="Index">Open Treasury command center</a>
+        </section>
+    }
     @foreach (var reportSection in report.Sections)
     {
         <section class="surface report-panel mb-4"><h2 class="h4">@reportSection.Title</h2><p class="small text-secondary">@reportSection.Description</p>
         @if (reportSection.Rows.Count == 0) { <div class="desk-empty">No matching records were observed for this section.</div> }
-        else { <div class="table-responsive"><table class="table responsive-payment-table mb-0" role="table"><caption class="visually-hidden">@reportSection.Title</caption><thead><tr><th>Reference</th><th>Recorded state</th><th>Evidence</th><th class="text-end">Amount</th></tr></thead><tbody>@foreach (var row in reportSection.Rows) { <tr><td data-label="Reference">@if (row.ItemId is Guid id && row.Controller is "Ach" or "Wires") { <a asp-controller="@row.Controller" asp-action="Details" asp-route-id="@id">@row.Reference</a> } else { @row.Reference }</td><td data-label="Recorded state">@row.Status</td><td data-label="Evidence">@row.Detail</td><td data-label="Amount" class="text-end">@(row.Amount?.ToString("C") ?? "—")</td></tr> }</tbody></table></div> }
+        else { <div class="table-responsive"><table class="table responsive-payment-table mb-0" role="table"><caption class="visually-hidden">@reportSection.Title</caption><thead><tr><th>Reference</th><th>Recorded state</th><th>Evidence</th><th class="text-end">Amount</th></tr></thead><tbody>@foreach (var row in reportSection.Rows) { <tr><td data-label="Reference">@if (row.ItemId is Guid id && row.Controller is "Ach" or "Wires" or "Reports" or "Statements" or "FedFunds") { <a asp-controller="@row.Controller" asp-action="Details" asp-route-id="@id">@row.Reference</a> } else { @row.Reference }</td><td data-label="Recorded state">@row.Status</td><td data-label="Evidence">@row.Detail</td><td data-label="Amount" class="text-end">@(row.Amount?.ToString("C") ?? "—")</td></tr> }</tbody></table></div> }
         </section>
     }
 }

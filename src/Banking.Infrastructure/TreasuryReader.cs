@@ -20,7 +20,8 @@ public static class TreasuryReader
         });
     }
 
-    private static async Task<TreasurySnapshot> ReadPosition(BankingDbContext db, Guid id, CancellationToken ct)
+    // Caller owns the serializable transaction for the entire observation.
+    internal static async Task<TreasurySnapshot> ReadPosition(BankingDbContext db, Guid id, CancellationToken ct)
     {
         var now = await db.SimulationStates.Where(x => x.Name == "default").Select(x => x.CurrentUtc).SingleAsync(ct);
         var day = DateOnly.FromDateTime(now.UtcDateTime);

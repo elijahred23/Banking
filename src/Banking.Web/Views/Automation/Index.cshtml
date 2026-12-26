@@ -10,6 +10,14 @@
     var ops = User.IsInRole(BankSecurity.Operations);
 }
 <h1>Run automatically</h1>
+@if (ops)
+{
+    <section class="card card-body mb-3">
+        <h2 class="h4">Multi-day exercises</h2>
+        <p>Plan up to 15 banking days of Fedwire, FedNow and ACH payments. Compare outcomes across repeat runs.</p>
+        <div><a class="btn btn-outline-primary" asp-controller="LabRuns" asp-action="Index">Plans and run history</a></div>
+    </section>
+}
 <p>Learning simulation &middot; <strong>@p.State</strong> &middot; @p.Rail &middot; @(p.Continuous ? "Continuous" : "Run one day") &middot; Lab date @p.Day</p>
 <p>Enable each role at this bank. Start at least two US banks with automatic network participation and operations. Running and draining profiles resume on startup. Pause and emergency stop leave committed messages and settlement workers running. Emergency stop requires a new start.</p>
 <section class="card card-body mb-3">
@@ -63,9 +71,13 @@
     <form asp-action="Control" method="post" class="d-flex flex-wrap gap-3 align-items-end mb-3">
         <label>Rail <select name="rail">
             <option>Fedwire</option><option selected="@(p.Rail == "FedNow")">FedNow</option><option selected="@(p.Rail == "ACH")">ACH</option>
+            <option selected="@(p.Rail == "Request")">Request</option>
+            <option selected="@(p.Rail == "Check")">Check</option>
+            <option value="SwiftCbprPlus" selected="@(p.Rail == "SwiftCbprPlus")">SWIFT CBPR+</option>
+            <option selected="@(p.Rail == "Cases")">Cases</option>
         </select></label>
         <label>Scenario <select name="scenario">
-            @foreach (var choice in new[] { "Normal", "Cycle", "FalsePositive", "Confirmed", "Duplicate", "OutOfOrder", "Delay", "Reject", "Return", "Correction", "FileReject" })
+            @foreach (var choice in new[] { "Normal", "Cycle", "FalsePositive", "Confirmed", "Duplicate", "OutOfOrder", "Delay", "Reject", "Return", "Correction", "FileReject", "Accept", "Decline", "Expire", "Investigate", "Cancel" })
             { <option selected="@(choice == p.Scenario)">@choice</option> }
         </select></label>
         <label>Seed <input name="seed" type="number" value="@p.Seed" required /></label>
@@ -78,6 +90,16 @@
         <label>Duration <select name="continuous"><option value="false">Run one day</option><option value="true" selected="@p.Continuous">Continuous</option></select></label>
         <button class="btn btn-primary" name="command" value="Start">Save and start</button>
     </form>
+    <details class="mb-3">
+        <summary>Set up a two-bank exercise</summary>
+        <p>Select the same rail at each bank with automatic Network and Operations. Enable Maker and Approver for unattended release. Each item is up to $10.</p>
+        <ul>
+            <li>Request &middot; Use Normal at the requesting bank and Accept, Decline or Expire at the debtor. Expiry takes five real minutes. Acceptance creates a separate payment awaiting approval.</li>
+            <li>Check &middot; Use Normal, Duplicate or Return. The exchange worker processes both TIFF images and the cash letter.</li>
+            <li>SWIFT CBPR+ &middot; Use Normal or Reject. Enroll each bank along an active cross-border USD route.</li>
+            <li>Cases &middot; Use Investigate or Cancel. Operations receives draft replies for generated Fedwires. A draft never reverses funds.</li>
+        </ul>
+    </details>
     <p>Fedwire and FedNow cycles repeat normal, false positive and confirmed match. For ACH payroll choose Normal, Return, Correction or FileReject and allow up to $2,400 per entry. Continuous uses the shared lab date. Use Operations for manual time changes.</p>
     <form method="post" asp-action="Clock" class="mb-3">
         <label>Shared clock horizon in hours <input name="hours" type="number" min="0" max="744" value="0" /></label>
@@ -95,6 +117,18 @@
         <button name="command" value="Emergency" class="btn btn-danger">Emergency stop</button>
     </form>
 }
+@if (ops)
+{
+    <section class="card card-body mb-3">
+        <h2 class="h4">Treasury and statements</h2>
+        <p>Compare forecast cash with actual balances, flag maturity exceptions and prepare masked statement drafts.
+            This independent report schedule uses wall time and continues when payment automation pauses. It never borrows or sends statements.</p>
+        <div class="d-flex flex-wrap gap-2">
+            <a class="btn btn-outline-primary" asp-controller="Reports" asp-action="Task" asp-route-kind="TreasuryReview">Schedule review</a>
+            <a class="btn btn-outline-secondary" asp-controller="Reports" asp-action="Index" asp-route-kind="TreasuryReview">Review history</a>
+        </div>
+    </section>
+}
 <section id="automation-history" aria-live="polite">
     <h2>Live bank activity</h2>
     <p><strong>@p.State &middot; @p.Rail</strong> &middot; Lab time @Model.Clock.ToString("u") &middot; Refreshes every six seconds</p>
@@ -109,6 +143,10 @@
             &middot; <a asp-controller="Reports" asp-action="Index">Report library</a>
             @if (p.Rail == "Mixed" && p.Scenario == "Exceptions") { <span>&middot; ACH exception practice enabled</span> }
         </p>
+    }
+    @if (Model.Panel is { } panel)
+    {
+        <partial name="_BankDayProgress" model="panel" />
     }
     @if (Model.Loans.Count > 0)
     {
@@ -140,6 +178,18 @@
                 else if (row.Rail == "FedFunds" && row.ItemId is Guid trade)
                 {
                     <a asp-controller="FedFunds" asp-action="Details" asp-route-id="@trade">Trade history</a>
+                }
+                else if (row.Rail == "Request" && row.ItemId is Guid request && Model.Requests.TryGetValue(request, out var response))
+                {
+                    <a asp-controller="Wires" asp-action="MessageWorkflows">Request @request.ToString("N")[..8] &middot; @response</a>
+                    @if (ops && row.Step != "Request" && row.Step != "Takeover" && response == "Submitted")
+                    {
+                        <form asp-action="Takeover" method="post"><button name="id" value="@request">Take ownership</button></form>
+                    }
+                }
+                else if (row.Rail == "Check" && row.Step == "Generate" && row.ItemId is Guid check)
+                {
+                    <a asp-controller="Check" asp-action="Details" asp-route-id="@check">Images and cash letter</a>
                 }
                 else if (row.ItemId is Guid id && Model.States.TryGetValue(id, out var status))
                 {

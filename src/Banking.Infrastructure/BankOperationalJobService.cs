@@ -27,6 +27,8 @@ public sealed class BankOperationalJobService(IDbContextFactory<BankingDbContext
             var from = run.RequestedAt.AddHours(-run.LookbackHours);
             var rows = new List<BankReportRow>();
             var metrics = new List<BankReportMetric>();
+            var sections = new List<BankReportSection>();
+            TreasuryPackage? package = null;
             var casesOpened = 0; var existingCases = 0; var checkedCount = 0;
 
             async Task AddCase(string reference, string summary, string rail, Guid? itemId = null,
@@ -125,6 +127,18 @@ public sealed class BankOperationalJobService(IDbContextFactory<BankingDbContext
                     }
                     break;
                 }
+                case BankReportKind.TreasuryReview:
+                {
+                    var review = new TreasuryReview();
+                    package = await review.CaptureAsync(db, run, token);
+                    checkedCount = review.Checked;
+                    metrics.AddRange(review.Metrics);
+                    sections.AddRange(review.Sections);
+                    foreach (var finding in review.Findings)
+                        await AddCase(finding.Reference, finding.Summary, finding.Rail, finding.Id,
+                            finding.Controller, finding.Amount, finding.Severity);
+                    break;
+                }
                 case BankReportKind.LiquidityForecast:
                 {
                     var outgoing = await wires.Where(x => x.Direction == WireDirection.Outgoing && x.Rail == PaymentRail.Fedwire
@@ -198,6 +212,18 @@ public sealed class BankOperationalJobService(IDbContextFactory<BankingDbContext
                 }
                 case BankReportKind.EndOfDayClose:
                 {
+                    var request = await db.Set<LabDecision>().AsNoTracking().SingleOrDefaultAsync(d => d.BankId == bank.Id
+                        && d.ItemId == run.Id && (d.Step == "Report" || d.Step == "Follow-up"), token);
+                    if (request != null)
+                    {
+                        var progress = await BankDayReader.ReadAsync(db, bank.Id, request.Day, labDate, token);
+                        labDate = request.Day;
+                        metrics.Add(new("Enrolled lab date", labDate.ToString("yyyy-MM-dd"), run.TaskName));
+                        metrics.Add(new("Enrolled payments", progress.Items.Count.ToString(), "Other totals are current bank-wide observations"));
+                        foreach (var item in progress.Items)
+                            rows.Add(new(item.Id?.ToString() ?? "Unknown", $"{item.Rail} {item.Status}",
+                                $"{item.Explanation}. Expected principal hold {item.ExpectedHold:C}. Delivered/distributed {item.Delivered}, accepted {item.Accepted}, settled {item.Settled}, posted {item.Posted}, open case {item.OpenCase}."));
+                    }
                     var pendingWires = await wires.Where(x => x.Status != WireStatus.Settled && x.Status != WireStatus.Completed && x.Status != WireStatus.Rejected && x.Status != WireStatus.Returned).CountAsync(token);
                     var pendingAch = await ach.Where(x => x.Status == AchEntryStatus.PendingApproval || x.Status == AchEntryStatus.Entered || x.Status == AchEntryStatus.Validated || x.Status == AchEntryStatus.Batched || x.Status == AchEntryStatus.SentToOperator).CountAsync(token);
                     var openCases = await db.OperationsCases.CountAsync(x => x.BankId == run.BankId && x.Status != OperationsCaseStatus.Resolved, token);
@@ -211,16 +237,19 @@ public sealed class BankOperationalJobService(IDbContextFactory<BankingDbContext
                     metrics.Add(Money("Illustrative combined funding gap", Math.Max(0, wireDemand + achDemand - bank.MasterAccountBalance - bank.FedwireCreditLimit)));
                     metrics.Add(Money("Customer funds on hold", await db.Accounts.Where(x => x.Customer.BankId == run.BankId).SumAsync(x => (decimal?)x.HeldBalance, token) ?? 0));
                     metrics.AddRange([Money("Closing observed bank cash", bank.MasterAccountBalance), new("Unsettled wires", pendingWires.ToString(), "Current state"), new("Unsettled ACH entries", pendingAch.ToString(), "Includes future-dated work"), new("Open cases", openCases.ToString(), "Before this review case"), new("ACH returns in window", returns.ToString(), "By return receipt timestamp"), new("Controls", controls.IsClear ? "Clear" : "Review", "Current observations; not a close certificate")]);
-                    await AddCase($"close:{labDate:yyyyMMdd}:{DateOnly.FromDateTime(now.UtcDateTime):yyyyMMdd}", $"End-of-day review for lab {labDate:yyyy-MM-dd}: {pendingWires} unsettled wires, {pendingAch} ACH, {openCases} open cases; controls {(controls.IsClear ? "clear" : "need review")}. Human close assessment required.", "Cross-rail");
+                    if (request?.Step != "Follow-up")
+                        await AddCase($"close:{labDate:yyyyMMdd}:{DateOnly.FromDateTime(now.UtcDateTime):yyyyMMdd}", $"End-of-day review for lab {labDate:yyyy-MM-dd}: {pendingWires} unsettled wires, {pendingAch} ACH, {openCases} open cases; controls {(controls.IsClear ? "clear" : "need review")}. Human close assessment required.", "Cross-rail");
                     foreach (var finding in controls.Findings) rows.Add(new(finding.Reference, finding.Area, $"Expected {finding.Expected:N2}; observed {finding.Observed:N2}. {finding.Explanation}"));
                     break;
                 }
                 default: throw new ArgumentOutOfRangeException(nameof(run.Kind));
             }
             metrics.InsertRange(0, [new("Records checked", checkedCount.ToString(), "Current bank scope"), new("Findings / action rows", rows.Count.ToString(), "Evidence rows before display limit"), new("Cases opened", casesOpened.ToString(), "Deduplicated across tasks and runs"), new("Existing cases retained", existingCases.ToString(), "Includes human-resolved cases")]);
-            var document = new BankReportDocument(2, bank.Id, bank.Name, run.Kind, from, run.RequestedAt, now, lab.CurrentUtc,
+            sections.Insert(0, new("Job findings & actions", "Cases are in the Operations inbox. Identical observations retain existing cases, including resolved cases. No automatic approval, journal correction or case resolution.", rows.Take(200).ToList()));
+            var document = new BankReportDocument(package == null ? 2 : 3, bank.Id, bank.Name, run.Kind, from, run.RequestedAt, now, lab.CurrentUtc,
+                package != null ? "Learning simulation. Forecasts use the lab clock, a zero cash target and confirmed or expected movements through midnight UTC. The activity window does not limit position checks. Reviews cannot authorize borrowing, release payments or deliver statements." :
                 $"Operational job: {ReportSchedulePolicy.Description(run.Kind)} Full pending-bank checks unless the job description specifies a window. ACH preparation handles up to 200 entries per run; retry recovery handles up to 100 messages. Showing at most 200 evidence rows. These are lab controls and observations, not rail certification or an atomic regulatory closing statement.",
-                metrics, [new("Job findings & actions", "Cases are in the Operations inbox. Identical observations retain existing cases, including resolved cases; new payment states and new source events can create new cases. No automatic approval, journal correction, or case resolution.", rows.Take(200).ToList())]);
+                metrics, sections) { Treasury = package };
             // Action evidence and effects commit together. A recovered worker returns this snapshot instead of repeating actions.
             run.ReportJson = JsonSerializer.Serialize(document);
             await db.SaveChangesAsync(token);

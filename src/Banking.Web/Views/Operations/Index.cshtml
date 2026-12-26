@@ -51,9 +51,32 @@
 
 <section class="surface operations-panel mt-4" aria-labelledby="cases-heading">
     <div class="panel-heading"><div><div class="eyebrow">CASE MANAGEMENT</div><h2 id="cases-heading" class="h4 mb-0">Investigation work queue</h2></div><span class="text-secondary small">Ownership, SLA, evidence, and closure</span></div>
-    @if (Model.Cases.Count == 0) { <div class="operations-empty">No cases. Open one from an exception below or use the fault lab.</div> }
+    @{
+        var delayOnly = ViewData["DelayCases"] is true;
+        var casePage = (int)(ViewData["CasePage"] ?? 1);
+        var casePages = (int)(ViewData["CasePages"] ?? 1);
+    }
+    <nav class="d-flex flex-wrap gap-3 mb-2" aria-label="Investigation queue">
+        <strong>@(delayOnly ? "Open delays" : "All cases") &middot; Page @casePage of @casePages</strong>
+        <a asp-action="Index" asp-route-delays="@(!delayOnly)" asp-fragment="cases-heading">@(delayOnly ? "Show all cases" : "Show open delays")</a>
+        @if (casePage > 1)
+        {
+            <a asp-action="Index" asp-route-delays="@delayOnly" asp-route-casePage="@(casePage - 1)" asp-fragment="cases-heading">Previous</a>
+        }
+        @if (casePage < casePages)
+        {
+            <a asp-action="Index" asp-route-delays="@delayOnly" asp-route-casePage="@(casePage + 1)" asp-fragment="cases-heading">Next</a>
+        }
+    </nav>
+    @if (Model.Cases.Count == 0) { <div class="operations-empty">No cases in this view.</div> }
     else { <div class="table-responsive"><table class="table operations-table mb-0"><thead><tr><th>Case</th><th>Status / due</th><th>Work note</th></tr></thead><tbody>
-    @foreach (var item in Model.Cases) { <tr><td><strong>@item.CaseType</strong><code>@item.Rail · @item.Reference · @item.Severity</code><small>@item.Summary</small></td>
+    @foreach (var item in Model.Cases) { <tr><td><strong>@item.CaseType</strong><code>@item.Rail · @item.Reference · @item.Severity</code><small>@item.Summary</small>
+        @if ((item.CaseType == "AutomationDelay" || item.CaseType == "LabReply") && Guid.TryParse(item.Reference, out var paymentId))
+        {
+            <small>@item.Notes</small>
+            <a asp-controller="@(item.Rail == "ACH" ? "Ach" : "Wires")" asp-action="Details" asp-route-id="@paymentId">Inspect payment</a>
+        }
+        </td>
         <td>@item.Status<small>@item.AssignedTo · @item.DueDate.ToLocalTime().ToString("MMM d HH:mm")</small></td>
         <td><form asp-action="UpdateCase" method="post" class="d-flex gap-2"><input type="hidden" name="id" value="@item.Id" /><input name="notes" class="form-control form-control-sm" aria-label="Investigation note" placeholder="Evidence or resolution" /><button class="btn btn-sm btn-outline-secondary" name="resolve" value="false">Assign</button><button class="btn btn-sm btn-outline-primary" name="resolve" value="true">Resolve</button></form></td></tr> }
     </tbody></table></div> }

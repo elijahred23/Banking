@@ -1,0 +1,80 @@
+@model Banking.Web.Controllers.DayPanel
+@{
+    var progress = Model.Progress;
+    string evidence(bool present) => present ? "Recorded" : "Unconfirmed";
+}
+<section class="card card-body mb-3" aria-labelledby="day-progress">
+    <h3 id="day-progress">Bank day progress &middot; @progress.Day.ToString("yyyy-MM-dd")</h3>
+    <form method="get" asp-action="Index" asp-fragment="automation-history" class="d-flex flex-wrap gap-2 align-items-center">
+        <label for="day">Simulation date</label>
+        <input id="day" name="day" type="date" value="@progress.Day.ToString("yyyy-MM-dd")" required />
+        <button class="btn btn-outline-primary btn-sm">View day</button>
+        <a asp-action="Index" asp-fragment="automation-history">Today</a>
+    </form>
+    <p class="mt-2">Observed @progress.Observed.ToString("u") &middot; @progress.Items.Count generated payments &middot;
+        @progress.Items.Count(x => x.Blocked || x.OpenCase) waiting on processing or review</p>
+    @if (Model.Delays > 0)
+    {
+        <p class="alert alert-warning">
+            <a asp-controller="Operations" asp-action="Index" asp-route-delays="true" asp-fragment="cases-heading">Review @Model.Delays open delay cases across this bank</a>
+            &middot; @Model.Escalated high or critical. Recovery requires human confirmation before closure.
+        </p>
+    }
+    @if (Model.Pending.Count > 0)
+    {
+        <p>Awaiting snapshot or follow-up
+        @foreach (var date in Model.Pending)
+        {
+            <a asp-action="Index" asp-route-day="@date.ToString("yyyy-MM-dd")" asp-fragment="automation-history">@date.ToString("yyyy-MM-dd")</a>
+        }
+        </p>
+    }
+    @if (Model.Returns.Count > 0)
+    {
+        <p class="alert alert-warning">Returns recorded &middot; Review the original days, including any previously reported days.
+        @foreach (var date in Model.Returns)
+        {
+            <a asp-action="Index" asp-route-day="@date.ToString("yyyy-MM-dd")" asp-fragment="automation-history">@date.ToString("yyyy-MM-dd")</a>
+        }
+        </p>
+    }
+    @foreach (var rail in progress.Items.GroupBy(i => i.Rail))
+    {
+        <div class="table-responsive">
+        <table class="table table-sm">
+            <caption class="caption-top">@rail.Key &middot; @rail.Count() payments</caption>
+            <thead><tr><th>Payment</th><th>Expected principal hold</th><th>@(rail.Key == "ACH" ? "Distribution" : "Delivery")</th>
+                <th>Acceptance</th><th>Settlement</th><th>Beneficiary posting</th><th>Evidence and owner</th></tr></thead>
+            <tbody>
+            @foreach (var item in rail)
+            {
+                <tr><td>
+                    @if (item.Id is Guid id)
+                    {
+                        <a asp-controller="@(item.Rail == "ACH" ? "Ach" : item.Rail == "Check" ? "Check" : "Wires")" asp-action="Details" asp-route-id="@id">@item.Status &middot; @id.ToString("N")[..8]</a>
+                    }
+                    else { <span>Unknown</span> }
+                </td><td>@(item.Id == null ? "Unknown" : item.ExpectedHold.ToString("C"))</td><td>@evidence(item.Delivered)</td><td>@evidence(item.Accepted)</td>
+                <td>@evidence(item.Settled)</td><td>@evidence(item.Posted)</td>
+                <td>@item.Explanation
+                    @if (item.Blocked) { <strong> &middot; Waiting on @item.Owner</strong> }
+                    @if (item.OpenCase) { <a asp-controller="Operations" asp-action="Index">Open Operations case</a> }
+                </td></tr>
+            }
+            </tbody>
+        </table>
+        </div>
+    }
+    @if (Model.Controls is { } check)
+    {
+        <p><a asp-controller="Operations" asp-action="Index">Latest bank controls</a> &middot; @check.At.ToString("u") &middot;
+            <a asp-action="Index" asp-route-day="@check.Day.ToString("yyyy-MM-dd")" asp-fragment="automation-history">Lab day @check.Day</a>
+            <strong>@check.After</strong> &middot; @check.Reason</p>
+    }
+    else { <p>No bank controls observed yet.</p> }
+    @foreach (var report in Model.Snapshots)
+    {
+        <a asp-controller="Reports" asp-action="Details" asp-route-id="@report.Id">@report.Name &middot; @report.Status</a>
+    }
+    <small>Automatic Operations requests a follow-up after a successful budget snapshot, completed processing, resolved payment cases and clear bank controls. These lab observations do not certify close.</small>
+</section>

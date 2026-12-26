@@ -6,9 +6,9 @@
     <form asp-controller="Auth" asp-action="Switch" method="post"><input type="hidden" name="role" value="@(User.HasAllPermissions() ? "all" : "operations")" /><input type="hidden" name="section" value="Reports" /><input type="hidden" name="returnUrl" value="@Url.Action("Index", "Reports")" /><label class="visually-hidden" for="report-bank">Report bank</label><select class="form-select" name="bankId" id="report-bank">@foreach (var bank in Model.Banks) { <option value="@bank.Id" selected="@(bank.Id == Model.Bank.Id)">@bank.Name</option> }</select><button class="btn btn-outline-primary" type="submit">View bank</button></form>
 </section>
 <section class="mb-4" aria-labelledby="operational-templates-heading">
-<div class="panel-heading"><div><span class="eyebrow">READY-TO-USE JOBS</span><h2 class="h4 mb-0" id="operational-templates-heading">Operational jobs</h2></div><form asp-action="InstallJobs" method="post"><button class="btn btn-outline-primary" type="submit">Add all 12 jobs for this bank</button></form></div>
+<div class="panel-heading"><div><span class="eyebrow">READY-TO-USE JOBS</span><h2 class="h4 mb-0" id="operational-templates-heading">Operational jobs</h2></div><form asp-action="InstallJobs" method="post"><button class="btn btn-outline-primary" type="submit">Add all jobs for this bank</button></form></div>
 <p class="small text-secondary">Adds missing job types as paused tasks with suggested schedules. Existing tasks are preserved. Detection jobs open review cases; preparation and cutoff jobs process only released ACH work. Inspect each job's effects before enabling its schedule.</p>
-<details class="surface report-template-disclosure"><summary>Explore the 12 operational job types</summary><div class="report-template-grid mt-3">
+<details class="surface report-template-disclosure"><summary>Explore operational job types</summary><div class="report-template-grid mt-3">
 @foreach (var kind in Enum.GetValues<BankReportKind>().Where(ReportSchedulePolicy.IsOperational))
 {
     <a asp-action="Task" asp-route-kind="@kind" class="surface report-template"><span class="eyebrow">OPERATIONAL JOB</span><h3 class="h6">@ReportSchedulePolicy.Title(kind)</h3><p>@ReportSchedulePolicy.Description(kind)</p><span>Configure job →</span></a>

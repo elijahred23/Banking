@@ -1,3 +1,4 @@
+using static Banking.Web.RequestMessages;
 using Banking.Domain;
 using Banking.Infrastructure;
 using Banking.Web.Models;
@@ -180,6 +181,14 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
             return RedirectToAction(nameof(MessageWorkflows));
         }
 
+        if (approve && DateTimeOffset.UtcNow >= exchange.CreatedDate + LabPolicy.RequestLifetime
+            && await db.Set<LabDecision>().AnyAsync(d => d.BankId == exchange.BankId && d.ItemId == exchange.Id
+                && d.Step == "Request" && d.Correlation == bankId && d.Actor == LabPolicy.Maker, token))
+        {
+            if (preview) return PreviewError();
+            TempData["Error"] = "This simulated request has expired. Decline it or let the automatic debtor record expiry.";
+            return RedirectToAction(nameof(MessageWorkflows));
+        }
         var debtorBank = exchange.CounterpartyBank!;
         WireTransfer? wire = null;
         if (approve)
@@ -1085,31 +1094,6 @@ public sealed class WiresController(IDbContextFactory<BankingDbContext> dbFactor
         model.SenderMasterAccountBalance = sender.MasterAccountBalance;
         model.Choices = WireChoices(sender, accountData, bankData, history, model.CustomerReference);
         return model;
-    }
-
-    private static void AddExchangeMessages(MessageExchange exchange,
-        IReadOnlyList<CreatedWireIsoMessage> messages)
-    {
-        exchange.Messages = messages.Select(x => new IsoMessage
-        {
-            MessageExchangeId = exchange.Id, MessageType = x.MessageType,
-            Direction = x.Direction, XmlPayload = x.XmlPayload
-        }).ToList();
-    }
-
-    private static string ReadPaymentAccount(string xml, string accountElement)
-    {
-        var account = XDocument.Parse(xml).Descendants()
-            .First(x => x.Name.LocalName == accountElement);
-        return account.Descendants().First(x => x.Name.LocalName == "Id" && !x.HasElements)
-            .Value.Trim();
-    }
-
-    private static string ReadPaymentParty(string xml, string partyElement)
-    {
-        var party = XDocument.Parse(xml).Descendants()
-            .First(x => x.Name.LocalName == partyElement);
-        return party.Descendants().First(x => x.Name.LocalName == "Nm").Value.Trim();
     }
 
     private static string NormalizeDecisionReason(string? reason) =>

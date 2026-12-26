@@ -6,8 +6,10 @@ using static Banking.Domain.LabPolicy;
 
 namespace Banking.Web;
 
-internal sealed class LabCoordinator(IServiceScopeFactory scopes, ILogger<LabCoordinator> log) : BackgroundService
+internal sealed class LabCoordinator(IServiceScopeFactory scopes, ILogger<LabCoordinator> log, IConfiguration configuration) : BackgroundService
 {
+    private readonly LabTriageSettings triage = configuration.GetSection("LabTriage").Get<LabTriageSettings>() ?? new();
+
     protected override async Task ExecuteAsync(CancellationToken token)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
@@ -34,7 +36,7 @@ internal sealed class LabCoordinator(IServiceScopeFactory scopes, ILogger<LabCoo
                             if (p.Owner != owner || p.Lease <= now || p.State is not ("Running" or "Draining")) return;
                             var clock = await db.SimulationStates.SingleAsync(x => x.Name == "default", token);
                             var date = DateOnly.FromDateTime(clock.CurrentUtc.UtcDateTime);
-                            var tick = new LabTick(db, p, now, date, token, scope.ServiceProvider.GetRequiredService<FedFundsTradeService>());
+                            var tick = new LabTick(db, p, now, date, token, scope.ServiceProvider.GetRequiredService<FedFundsTradeService>(), triage, clock.CurrentUtc);
                             if (await tick.CheckBooks()) await tick.Run();
                             if (p.ClockUntil > clock.CurrentUtc && p.State == "Running")
                                 await LabClock.TryAdvance(db, p, clock, now, token);
@@ -78,8 +80,8 @@ internal sealed class LabCoordinator(IServiceScopeFactory scopes, ILogger<LabCoo
     }
 }
 
-internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset now, DateOnly date, CancellationToken token,
-    FedFundsTradeService? treasury = null)
+internal sealed partial class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset now, DateOnly date, CancellationToken token,
+    FedFundsTradeService? treasury = null, LabTriageSettings? triage = null, DateTimeOffset? labClock = null)
 {
     private readonly Guid bank = p.BankId;
     private IQueryable<LabDecision> History => db.Set<LabDecision>().Where(x => x.BankId == bank);
@@ -94,14 +96,17 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
         return true;
     }
 
+    private bool freshClearBooks;
+
     public async Task<bool> CheckBooks()
     {
         if (p.Operations != Automatic || await History.AnyAsync(x => x.Step == "Reconcile"
-            && x.After == "Balanced" && x.At > now.AddMinutes(-1), token)) return true;
+            && (x.After == "Balanced" || x.After == "Clear") && x.At > now.AddMinutes(-1), token)) return true;
         var result = await PaymentReconciliationService.ReconcileAsync(db, bank, token);
+        freshClearBooks = result.IsClear;
         var missing = result.SettledWiresWithoutJournals + result.SettledAchWithoutJournals;
         var mismatch = result.UnbalancedJournals + result.HoldMismatches + missing > 0;
-        var reason = $"Unbalanced journals {result.UnbalancedJournals}, hold mismatches {result.HoldMismatches}, missing journals {missing}, pending outbox {result.PendingOutboxMessages}, dead letters {result.DeadLetterMessages}.";
+        var reason = $"Unbalanced journals {result.UnbalancedJournals}, hold mismatches {result.HoldMismatches}, missing journals {missing}, pending outbox {result.PendingOutboxMessages}, dead letters {result.DeadLetterMessages}, incomplete inbox {result.IncompleteInboxMessages}, correspondent breaks {result.CorrespondentBreaks}.";
         if (mismatch)
         {
             var finding = result.Findings.FirstOrDefault();
@@ -113,13 +118,15 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
                     Severity = OperationsCaseSeverity.Critical, DueDate = now.AddHours(1) });
             p.State = "Quarantined";
         }
-        await Record("Reconcile", Operations, reason, $"books:{now.UtcTicks}", after: mismatch ? "Quarantined" : "Balanced", rail: p.Rail);
+        await Record("Reconcile", Operations, reason, $"books:{now.UtcTicks}", after: mismatch ? "Quarantined" : freshClearBooks ? "Clear" : "Balanced", rail: p.Rail);
         return !mismatch;
     }
 
     public async Task Run()
     {
         if (p.State is not ("Running" or "Draining")) return;
+        var run = p.Rail == LabRunPlan.Rail ? await LabRunReader.Active(db, p, token) : null;
+        if (run != null && !LabRunPlan.Authorized(p)) return;
         var conflicts = Array.Empty<Guid>();
         if (p.Network != Manual)
         {
@@ -132,11 +139,32 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
         }
         var owned = History.Where(x => x.Step == "Takeover").Select(x => x.ItemId);
         if (p.Operations != Manual)
+        {
             await LabRecovery.ReviewAsync(db, p, now, date, token);
+            if (!conflicts.Contains(bank) && labClock.HasValue)
+                await LabRecovery.TriageAsync(db, p, now, labClock.Value, triage ?? new(), token);
+        }
         var generated = History.Where(x => x.Step == "Generate");
+        if (run != null)
+        {
+            var prefix = run.Prefix;
+            generated = generated.Where(x => x.Key.StartsWith(prefix));
+        }
+        else generated = generated.Where(x => !x.Key.StartsWith("run:"));
         var roster = db.Set<LabProfile>().Where(x => !conflicts.Contains(x.BankId) && x.Network == Automatic && x.Operations == Automatic
             && (x.State == "Running" || x.State == "Draining")).Select(x => x.BankId);
-        var wires = db.WireTransfers.Where(x => x.BankId == bank && (x.Rail == PaymentRail.Fedwire || x.Rail == PaymentRail.FedNow));
+        if (run != null)
+        {
+            var selected = run.Plan.Peers;
+            roster = roster.Where(x => x == bank || selected.Contains(x));
+        }
+        var wires = db.WireTransfers.Where(x => x.BankId == bank && (x.Rail == PaymentRail.Fedwire || x.Rail == PaymentRail.FedNow || x.Rail == PaymentRail.SwiftCbprPlus));
+        var peers = db.Set<LabProfile>().Where(x => roster.Contains(x.BankId) && x.Rail == p.Rail && x.BankId != bank);
+        if (p.Network == Automatic && p.Operations == Automatic && !conflicts.Contains(bank))
+        {
+            if (p.Rail == "Request" && p.Scenario != "Normal") await Respond(peers);
+            if (p.Rail == "Cases") await DraftCases(peers);
+        }
         var items = await wires.Where(x => !owned.Contains(x.Id) &&
             (x.Direction == WireDirection.Incoming || x.CreatedBy == Maker || p.HumanSince != null && x.CreatedDate >= p.HumanSince) &&
             (x.Status == WireStatus.PendingApproval || x.Status == WireStatus.PendingComplianceReview
@@ -168,6 +196,21 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
             if (wire.CreatedBy != Maker && p.State != "Running") continue;
             var creation = await generated.SingleOrDefaultAsync(x => x.ItemId == id, token);
             if (!Eligible(p, wire, creation != null)) continue;
+            if (run != null && !run.Plan.Peers.Contains(wire.ReceiverBankId)) continue;
+            if ((creation?.Reason is "Investigate" or "Cancel" or "Request payment"
+                || wire.Rail == PaymentRail.SwiftCbprPlus) && (p.Network != Automatic || p.Operations != Automatic
+                || conflicts.Contains(bank))) continue;
+            if (creation?.Reason is "Investigate" or "Cancel" && (p.Rail != "Cases"
+                || !await peers.AnyAsync(x => x.BankId == wire.ReceiverBankId, token))) continue;
+            if (creation?.Reason == "Request payment" && (p.Rail != "Request" || p.Scenario != "Accept"
+                || !await peers.AnyAsync(x => x.BankId == wire.ReceiverBankId && x.Scenario == "Normal", token))) continue;
+            if (wire.Rail == PaymentRail.SwiftCbprPlus && (!await peers.AnyAsync(x => x.BankId == wire.ReceiverBankId, token)
+                || !await SwiftRoute(wire.ReceiverBankId, peers)))
+            {
+                await Record("Wait", Approver, "SWIFT participation or route changed. Review before release.",
+                    $"route:{id}", id, correlation, rail: "SwiftCbprPlus");
+                continue;
+            }
             if (wire.Status == WireStatus.PendingComplianceReview && p.Compliance != Manual)
             {
                 var clear = Screen(wire, creation);
@@ -252,9 +295,24 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
             }
         }
 
-        if (p.Rail == "Mixed" && p.Operations == Automatic && !conflicts.Contains(bank))
+        if ((p.Rail == "Mixed" || run != null) && p.Operations == Automatic && !conflicts.Contains(bank))
+        {
             await ReviewBankDayExceptions();
+            await FollowUp();
+        }
         if (p.State != "Running" || p.Maker == Manual) return;
+        var dayIndex = run == null ? -1 : Array.IndexOf(run.Dates, date);
+        if (run != null)
+        {
+            if (date > run.Dates[^1] || p.Day > date)
+            {
+                await Record("Run ended", Operations, "Clock outside the saved horizon. No more submissions.",
+                    run.Prefix + "end", run.Id, rail: p.Rail);
+                p.State = "Draining";
+                return;
+            }
+            if (dayIndex < 0 || conflicts.Contains(bank)) return;
+        }
         if (p.Day != date)
         {
             if (p.Day != null && (!p.Continuous || p.Day > date)) { p.State = "Draining"; return; }
@@ -271,13 +329,21 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
                 $"phase:{date:yyyyMMdd}:3", rail: "Shared");
             return;
         }
-        var reporting = p.Rail == "Mixed" && p.Operations == Automatic && !conflicts.Contains(bank);
+        var reporting = (p.Rail == "Mixed" || run != null) && p.Operations == Automatic && !conflicts.Contains(bank);
         if (reporting) await QueueReport(BankReportKind.LiquidityForecast);
         await TreasuryDay(conflicts);
-        var today = generated.Where(x => x.Day == date);
-        var slot = await today.CountAsync(token);
+        if (p.Rail == "Request" && p.Scenario != "Normal") return;
+        var today = History.Where(x => x.Day == date && (x.Step == "Generate" || x.Step == "Request"));
+        var generatedCount = await today.CountAsync(token);
+        var slot = generatedCount;
+        if (run != null)
+        {
+            var prefix = run.Prefix;
+            slot = await History.CountAsync(x => x.Day == date && x.Key.StartsWith(prefix)
+                && (x.Step == "Generate" || x.Step == "Run skipped"), token);
+        }
         var used = await today.SumAsync(x => x.Amount, token);
-        if (slot >= p.DailyCount || used >= p.DailyValue)
+        if (slot >= p.DailyCount || generatedCount >= p.DailyCount || used >= p.DailyValue)
         {
             if (p.Operations == Automatic)
             {
@@ -286,16 +352,49 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
                 if (reporting)
                 {
                     await QueueReport(BankReportKind.SettlementReconciliation);
+                    await Record("Close due", Operations, "Generation budget reached.", $"budget:{date:yyyyMMdd}", rail: "Reports");
                     await QueueReport(BankReportKind.EndOfDayClose);
                 }
             }
-            if (!p.Continuous) p.State = "Draining";
+            if (run != null)
+            {
+                await Record("Run closed", Operations, $"Generation ended for day {dayIndex + 1}. Bank usage {generatedCount} items, {used:C}.",
+                    run.CloseKey(date), run.Id, rail: p.Rail);
+                if (date == run.Dates[^1])
+                {
+                    var clock = labClock ?? new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+                    var midnight = new DateTimeOffset(clock.UtcDateTime.Date.AddDays(1), TimeSpan.Zero);
+                    // Keep the clock available for other participants' intraday windows on the final date.
+                    var timedWork = await db.AchFlows.AnyAsync(f => f.Timed &&
+                        (f.Stage == "Accepted" && f.DistributionDue < midnight
+                            || f.Stage == "Distributed" && f.SettlementDue < midnight
+                            || f.Stage == "Return scheduled" && f.ReturnDue < midnight), token);
+                    var awaitingOperator = await db.AchEntries.AnyAsync(e => e.CreatedBy == Maker
+                        && e.EffectiveEntryDate <= date && (e.Status == AchEntryStatus.Entered
+                            || e.Status == AchEntryStatus.Validated || e.Status == AchEntryStatus.Batched
+                            || e.Status == AchEntryStatus.SentToOperator && !db.AchFlows.Any(f =>
+                                f.EntryId == e.Id && f.Timed && (f.Stage == "Accepted" || f.Stage == "Distributed"))), token);
+                    if (!timedWork && !awaitingOperator)
+                    {
+                        await Record("Run ended", Operations, "Generation horizon reached. Committed work continues.",
+                            run.Prefix + "end", run.Id, rail: p.Rail);
+                        p.State = "Draining";
+                    }
+                }
+            }
+            else if (!p.Continuous) p.State = "Draining";
             return;
         }
         var phase = Math.Min(2, slot * 3 / p.DailyCount);
         if (p.Operations == Automatic)
             await Record("Phase", Operations, StudioDayPolicy.Phases[phase].Title, $"phase:{date:yyyyMMdd}:{phase}", rail: p.Rail);
-        var key = $"slot:{date:yyyyMMdd}:{slot}";
+        var choice = run?.Plan.Slot(dayIndex, slot);
+        var key = run?.SlotKey(dayIndex, slot) ?? $"slot:{date:yyyyMMdd}:{slot}";
+        async Task SkipOrWait(string reason)
+        {
+            if (choice == null) await Wait(reason);
+            else await Record("Run skipped", Maker, reason, key, rail: choice.Rail);
+        }
         async Task Wait(string reason) => await Record("Wait", Maker, reason, key + ":" + reason, rail: p.Rail);
         if (p.Network != Automatic || !await roster.AnyAsync(x => x != bank, token))
         {
@@ -307,16 +406,34 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
         pending += await db.AchEntries.CountAsync(x => x.OriginatingBankId == bank && x.CreatedBy == Maker
             && x.Status != AchEntryStatus.Posted && x.Status != AchEntryStatus.Returned
             && x.Status != AchEntryStatus.NocReceived && x.Status != AchEntryStatus.Rejected, token);
+        if (p.Rail == "Request")
+            pending += await db.MessageExchanges.CountAsync(x => x.BankId == bank && x.Status == MessageExchangeStatus.Submitted
+                && History.Any(h => h.Step == "Request" && h.ItemId == x.Id), token);
+        if (p.Rail == "Check")
+            pending += await db.CheckDeposits.CountAsync(x => x.DepositoryBankId == bank && x.Status != CheckDepositStatus.Settled
+                && x.Status != CheckDepositStatus.Returned && x.Status != CheckDepositStatus.Rejected
+                && generated.Any(h => h.ItemId == x.Id), token);
         if (pending >= p.Pending) { await Wait("Pending limit reached"); return; }
         if (p.Operations != Automatic || conflicts.Contains(bank))
         {
             await Wait("Check local identity and operations participation");
             return;
         }
+        if (Exercise(p.Rail, p.Scenario))
+        {
+            await GenerateExercise(peers, slot, used, key);
+            return;
+        }
+        if (choice != null && !await roster.ContainsAsync(choice.Peer, token))
+        {
+            await Wait("Selected receiver needs active network and Operations participation");
+            return;
+        }
         var accounts = await db.Accounts.Include(x => x.Customer).ThenInclude(x => x.Bank)
             .Where(x => roster.Contains(x.Customer.BankId) && x.Customer.Bank.CountryCode == "US" && x.Status == AccountStatus.Open)
             .OrderBy(x => x.Id).ToListAsync(token);
-        var rail = p.Rail == "Mixed" ? BankDayRail(slot) : p.Rail;
+        if (choice != null) accounts = accounts.Where(a => a.Customer.BankId == bank || a.Customer.BankId == choice.Peer).ToList();
+        var rail = choice?.Rail ?? (p.Rail == "Mixed" ? BankDayRail(slot) : p.Rail);
         if (p.Rail == "Mixed" && rail == "ACH" &&
             (!accounts.Any(x => x.Customer.BankId == bank &&
                 x.AccountNumber == TrafficPopulation.AccountNumber(x.Customer.Bank.RoutingNumber, 1))
@@ -332,13 +449,13 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
             ? x.AccountNumber == TrafficPopulation.AccountNumber(x.Customer.Bank.RoutingNumber, 1)
             : WireTraffic.Amount(x) >= 1 && CanSend(x.Customer.Bank, WireTraffic.Amount(x), wireRail))).ToList();
         var targets = accounts.Where(x => x.Customer.BankId != bank && (ach ? TrafficPopulation.IsPersonChecking(x) : CanReceive(x.Customer.Bank, wireRail))).ToList();
-        if (sources.Count == 0 || targets.Count == 0) { await Wait("No eligible funded route"); return; }
-        var random = new Random(unchecked(p.Seed + date.DayNumber * 31 + slot));
+        if (sources.Count == 0 || targets.Count == 0) { await SkipOrWait("No eligible funded route or seeded account pair"); return; }
+        var random = new Random(choice?.Seed ?? unchecked(p.Seed + date.DayNumber * 31 + slot));
         var from = sources[random.Next(sources.Count)];
         var to = targets[random.Next(targets.Count)];
-        var fixture = p.Rail == "Mixed"
+        var fixture = choice?.Fixture ?? (p.Rail == "Mixed"
             ? BankDayFixture(rail, slot, date, p.Scenario == "Exceptions")
-            : Fixture(p.Scenario, slot);
+            : Fixture(p.Scenario, slot));
         if (p.Maker == Suggest)
         {
             await Record("Suggest", Maker, ach ? "Submit payroll" : $"Submit {fixture}", key + "?", rail: p.Rail);
@@ -347,7 +464,7 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
         if (ach)
         {
             var entry = AchTraffic.CreateRun(from, [to], AchTrafficMode.Payroll, date, now, random).SingleOrDefault();
-            if (entry == null || !Fits(p, slot, used, entry.Amount)) { await Wait("Payroll funding or daily budget insufficient"); return; }
+            if (entry == null || !Fits(p, generatedCount, used, entry.Amount)) { await SkipOrWait("Payroll funding or daily budget insufficient"); return; }
             entry.CreatedBy = Maker;
             entry.Scenario = fixture switch { "Return" => AchProcessingScenario.AccountClosed,
                 "Correction" => AchProcessingScenario.NocCorrectedAccount, "FileReject" => AchProcessingScenario.MalformedFile,
@@ -359,10 +476,10 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
         {
             var incident = StudioDayPolicy.Incident("Wire", fixture);
             var scenario = incident?.WireScenario is StudioWireScenario fault
-                ? StudioPolicy.Scenario(fault) : ProcessingScenario.PendingThenAccepted;
+                ? StudioPolicy.Scenario(fault) : run == null ? ProcessingScenario.PendingThenAccepted : ProcessingScenario.Standard;
             var wire = WireTraffic.Create(from, to, now, random, rail: wireRail, scenario: scenario,
                 complianceReview: fixture is "Confirmed" or "FalsePositive");
-            if (!Fits(p, slot, used, wire.Amount)) { await Wait("Daily value limit reached"); return; }
+            if (!Fits(p, generatedCount, used, wire.Amount)) { await SkipOrWait("Daily value limit reached"); return; }
             wire.CreatedBy = Maker;
             wire.CustomerReference = $"LAB{wire.Id:N}";
             LabWireCommands.Submit(db, bank, wire, from, from.Customer.Bank, to.Customer.Bank);
@@ -370,18 +487,55 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
         }
     }
 
-    private async Task QueueReport(BankReportKind kind)
+    private async Task FollowUp()
     {
-        var key = $"report:{date:yyyyMMdd}:{kind}";
+        // A busy close task must not lose a budget request when the shared clock moves.
+        var due = await History.Where(x => x.Step == "Close due" && !History.Any(r => r.Day == x.Day
+            && r.Step == "Report" && r.Key.EndsWith(":EndOfDayClose")))
+            .OrderBy(x => x.Day).Select(x => (DateOnly?)x.Day).FirstOrDefaultAsync(token);
+        if (due.HasValue)
+        {
+            await QueueReport(BankReportKind.EndOfDayClose, due.Value);
+            return;
+        }
+        // Only consider fresh controls read in this serializable tick, never a cached pass.
+        if (!freshClearBooks) return;
+        var days = await (from d in History
+                          join r in db.BankReportRuns on d.ItemId equals r.Id
+                          where d.Step == "Report" && r.BankId == bank && r.Kind == BankReportKind.EndOfDayClose
+                              && r.Status == ReportRunStatus.Succeeded
+                              && !History.Any(f => f.Step == "Follow-up" && f.Day == d.Day)
+                          orderby d.Day select d.Day).ToListAsync(token);
+        foreach (var day in days)
+        {
+            var progress = await BankDayReader.ReadAsync(db, bank, day, date, token);
+            if (!progress.Ready || db.OperationsCases.Local.Any(c => c.BankId == bank
+                && progress.Items.Any(i => i.Id.ToString() == c.Reference))) continue;
+            await QueueReport(BankReportKind.EndOfDayClose, day, true);
+            return;
+        }
+    }
+
+    private async Task QueueReport(BankReportKind kind, DateOnly? originalDay = null, bool followUp = false)
+    {
+        var day = originalDay ?? date;
+        var key = followUp ? $"follow-up:{day:yyyyMMdd}" : $"report:{day:yyyyMMdd}:{kind}";
         if (await History.AnyAsync(x => x.Key == key, token)) return;
+        if (db.BankReportRuns.Local.Any(r => r.BankId == bank && r.Kind == kind
+            && db.Entry(r).State == EntityState.Added)) return;
         var run = await BankReportJobService.QueueBankDayAsync(db, bank, kind, now, token);
         if (run == null)
         {
-            await Record("Wait", Operations, $"Previous {kind} report still active.", key + ":busy", rail: "Reports");
+            if (!db.Set<LabDecision>().Local.Any(x => x.BankId == bank && x.Key == key + ":busy"))
+                await Record("Wait", Operations, $"Previous {kind} report still active. Waiting for lab date {day:yyyy-MM-dd}.",
+                    key + ":busy", rail: "Reports");
             return;
         }
-        await Record("Report", Operations, $"{run.TaskName} requested for lab date {date:yyyy-MM-dd}.",
-            key, run.Id, after: "Queued", rail: "Reports");
+        if (kind == BankReportKind.EndOfDayClose)
+            run.TaskName = $"Bank day {(followUp ? "follow-up" : "budget snapshot")} {day:yyyy-MM-dd}";
+        db.Add(new LabDecision { BankId = bank, Key = key, Actor = Operations, Step = followUp ? "Follow-up" : "Report",
+            Reason = $"{run.TaskName} requested for lab date {day:yyyy-MM-dd}.", At = now, Day = day,
+            ItemId = run.Id, After = "Queued", Rail = "Reports" });
     }
 
     private async Task ReviewBankDayExceptions()
@@ -471,13 +625,19 @@ internal sealed class LabTick(BankingDbContext db, LabProfile p, DateTimeOffset 
         foreach (var rail in await today.Select(x => x.Rail).Distinct().ToListAsync(token))
         {
             var ids = today.Where(x => x.Rail == rail).Select(x => x.ItemId);
-            var statuses = rail == "ACH"
+            var statuses = rail == "Check"
+                ? (await db.CheckDeposits.Where(x => x.DepositoryBankId == bank && ids.Contains(x.Id))
+                    .Select(x => x.Status).ToListAsync(token)).Select(x => x.ToString()).ToList()
+                : rail == "Request"
+                ? (await db.MessageExchanges.Where(x => x.BankId == bank && ids.Contains(x.Id))
+                    .Select(x => x.Status).ToListAsync(token)).Select(x => x.ToString()).ToList()
+                : rail == "ACH"
                 ? (await db.AchEntries.Where(x => x.OriginatingBankId == bank && ids.Contains(x.Id))
                     .Select(x => x.Status).ToListAsync(token)).Select(x => x.ToString()).ToList()
                 : (await db.WireTransfers.Where(x => x.BankId == bank && ids.Contains(x.Id))
                     .Select(x => x.Status).ToListAsync(token)).Select(x => x.ToString()).ToList();
             var released = await History.CountAsync(x => x.Step == "Release" && ids.Contains(x.ItemId), token);
-            var unresolved = statuses.Count(x => x is not ("Rejected" or "Posted" or "Returned" or "Settled" or "NocReceived"));
+            var unresolved = statuses.Count(x => x is not ("Rejected" or "Posted" or "Returned" or "Settled" or "NocReceived" or "Responded"));
             var retried = await History.CountAsync(x => x.Step == "Replay" && ids.Contains(x.ItemId), token);
             var reason = $"Retried {retried}, generated {statuses.Count}, approved {released}, unresolved {unresolved}. " +
                 string.Join(", ", statuses.GroupBy(x => x).OrderBy(x => x.Key).Select(x => $"{x.Key} {x.Count()}"));

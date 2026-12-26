@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Banking.Web;
 
-internal static class LabRecovery
+internal static partial class LabRecovery
 {
     public static async Task QueueAsync(BankingDbContext db, Guid bankId, DeadLetterMessage deadLetter,
         CancellationToken token)

@@ -1,0 +1,73 @@
+@model LabRunEvidence
+@{
+    ViewData["Title"] = Model.Title;
+    var run = Model.Run;
+}
+<header class="page-heading mb-3">
+    <div><span class="eyebrow">Learning exercise / @Model.State</span>
+        <h1>@Model.Title</h1>
+        <p>Run <code>@run.Id</code> &middot; Seed @run.Plan.Seed &middot; Lab time @Model.Clock.ToString("u")</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-outline-secondary" asp-controller="Automation" asp-action="Index">Run controls</a>
+        <a class="btn btn-outline-primary" asp-action="Index" asp-route-planId="@Model.PlanId">Preview rerun</a>
+        <a class="btn btn-primary" asp-action="Details" asp-route-id="@run.Id">Refresh evidence</a>
+    </div>
+</header>
+<section class="card card-body mb-3">
+    <h2 class="h4">Expected and observed outcomes</h2>
+    <div class="d-flex flex-wrap gap-3">
+    @foreach (var group in Model.Outcomes.GroupBy(x => x.Result))
+    {
+        <span><strong>@group.Count()</strong> @group.Key</span>
+    }
+    </div>
+    <p class="mt-2">Daily limit @run.Plan.Budget.ToString("C") &middot; @Model.Outcomes.Sum(x => x.Retries) replays &middot;
+        @Model.Outcomes.Count(x => x.Payment?.OpenCase == true) payments with open cases &middot;
+        @Model.HoldMismatches current bank-wide hold mismatches</p>
+    <p>Generation can finish before settlement. Refresh for late outcomes. Holds below are expected principal reservations. Journal checks use this bank's posted lines. A matched payment outcome can still have an open case.</p>
+    @if (Model.PriorId is Guid prior)
+    {
+        <p>Previous results show the latest status of the same position in the <a asp-action="Details" asp-route-id="@prior">previous run of this plan</a>.</p>
+    }
+    @foreach (var note in Model.Notes) { <small>@note</small> }
+</section>
+@foreach (var day in Model.Outcomes.GroupBy(x => x.Day))
+{
+    <section class="card card-body mb-3">
+        <h2 class="h5">@day.Key.ToString("dddd, MMMM d yyyy") &middot; @day.Sum(x => x.Amount ?? 0m).ToString("C") generated</h2>
+        <a asp-controller="Automation" asp-action="Index" asp-route-day="@day.Key.ToString("yyyy-MM-dd")" asp-fragment="automation-history">Bank day reports and posting evidence</a>
+        @foreach (var rail in day.GroupBy(x => x.Choice.Rail))
+        {
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <caption class="caption-top">@rail.Key &middot; @rail.Count(x => x.Result == "Matched") of @rail.Count() matched</caption>
+                    <thead><tr><th>Item</th><th>Scenario</th><th>Expected</th><th>Observed</th><th>Previous</th><th>Hold</th><th>Journals</th><th>Review</th></tr></thead>
+                    <tbody>
+                    @foreach (var item in rail)
+                    {
+                        <tr>
+                            <td>@item.Number &middot; @item.Peer
+                            @if (item.Payment?.Id is Guid id)
+                            {
+                                <a asp-controller="@(item.Choice.Rail == "ACH" ? "Ach" : "Wires")" asp-action="Details" asp-route-id="@id">@item.Amount?.ToString("C")</a>
+                            }
+                            </td>
+                            <td>@item.Choice.Fixture</td><td>@item.Choice.Expected</td>
+                            <td><strong>@item.Result</strong><br />@item.Observation</td>
+                            <td>@(item.Prior ?? "-")</td>
+                            <td>@(item.Payment?.ExpectedHold.ToString("C") ?? "-")
+                                @if (item.HoldMismatch) { <strong>Account mismatch</strong> }
+                            </td>
+                            <td>@item.Journals</td>
+                            <td>@item.Retries replays &middot; @item.CaseCount cases
+                            @if (item.Payment?.OpenCase == true) { <a asp-controller="Operations" asp-action="Index" asp-fragment="cases-heading">Open case</a> }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}

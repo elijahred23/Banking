@@ -15,7 +15,7 @@ public sealed class OperationsController(
     SimulationStateService simulation,
     UnifiedJournalService unifiedJournals) : Controller
 {
-    public async Task<IActionResult> Index(CancellationToken token)
+    public async Task<IActionResult> Index(CancellationToken token, bool delays = false, int casePage = 1)
     {
         await using var db = await dbFactory.CreateDbContextAsync(token);
         var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
@@ -70,8 +70,15 @@ public sealed class OperationsController(
             .ToListAsync(token);
         var reconciliation = await reconciliationService.ReconcileAsync(bankId, token);
         var simulationState = await simulation.GetAsync(token);
-        var cases = await db.OperationsCases.AsNoTracking().Where(x => x.BankId == bankId)
-            .OrderBy(x => x.Status == OperationsCaseStatus.Resolved).ThenBy(x => x.DueDate).Take(20)
+        var queue = db.OperationsCases.AsNoTracking().Where(x => x.BankId == bankId);
+        if (delays) queue = queue.Where(x => x.CaseType == "AutomationDelay" && x.Status != OperationsCaseStatus.Resolved);
+        var pages = Math.Max(1, (await queue.CountAsync(token) + 19) / 20);
+        casePage = Math.Clamp(casePage, 1, pages);
+        ViewData["DelayCases"] = delays;
+        ViewData["CasePage"] = casePage;
+        ViewData["CasePages"] = pages;
+        var cases = await queue.OrderBy(x => x.Status == OperationsCaseStatus.Resolved)
+            .ThenBy(x => x.DueDate).ThenBy(x => x.Id).Skip((casePage - 1) * 20).Take(20)
             .Select(x => new OperationsCaseViewModel(x.Id, x.Rail, x.CaseType, x.Reference,
                 x.Summary, x.Status, x.Severity, x.AssignedTo, x.DueDate, x.Notes)).ToListAsync(token);
         var accounts = await db.Accounts.AsNoTracking().Where(x => x.Customer.BankId == bankId)
@@ -143,11 +150,26 @@ public sealed class OperationsController(
             TempData["Error"] = "This simulated incident is queued. Let it generate or close its banking day to cancel it.";
             return RedirectToAction(nameof(Index));
         }
+        var resolution = notes?.Trim();
+        if (item.CaseType == "AutomationDelay" && !string.IsNullOrWhiteSpace(notes))
+        {
+            notes = $"{item.Notes} {DateTimeOffset.UtcNow:u} {notes.Trim()}";
+            if (notes.Length > 2000)
+            {
+                TempData["Error"] = "This work note exceeds the case history limit. Shorten the note or resolve using existing evidence.";
+                return RedirectToAction(nameof(Index));
+            }
+        }
         item.AssignedTo = string.IsNullOrWhiteSpace(assignedTo) ? User.Identity?.Name : assignedTo.Trim();
         item.Notes = string.IsNullOrWhiteSpace(notes) ? item.Notes : notes.Trim();
         item.Status = resolve ? OperationsCaseStatus.Resolved : OperationsCaseStatus.Investigating;
         item.UpdatedDate = DateTimeOffset.UtcNow;
-        if (resolve) { item.ResolvedDate = item.UpdatedDate; item.Resolution = item.Notes ?? "Reviewed and resolved."; }
+        if (resolve)
+        {
+            item.ResolvedDate = item.UpdatedDate;
+            var text = item.CaseType == "AutomationDelay" ? resolution : item.Notes;
+            item.Resolution = string.IsNullOrWhiteSpace(text) ? "Reviewed and resolved." : text[..Math.Min(text.Length, 500)];
+        }
         await db.SaveChangesAsync(token);
         return RedirectToAction(nameof(Index));
     }

@@ -88,9 +88,29 @@ public static class LabPolicy
         return creation.Reason switch { "FalsePositive" => true, "Confirmed" => false, _ => null };
     }
 
+    public static readonly TimeSpan RequestLifetime = TimeSpan.FromMinutes(5);
+
+    public static bool Exercise(string? rail, string? scenario) => rail switch
+    {
+        "Request" => scenario is "Normal" or "Accept" or "Decline" or "Expire",
+        "Check" => scenario is "Normal" or "Duplicate" or "Return",
+        "SwiftCbprPlus" => scenario is "Normal" or "Reject",
+        "Cases" => scenario is "Investigate" or "Cancel",
+        _ => false
+    };
+
+    public static string Draft(WireTransfer wire, WireCaseType type)
+    {
+        var response = WireCasePolicy.ResponseMessageType(type, wire.Rail);
+        var outcome = type == WireCaseType.ReturnRequest
+            ? "Cancellation requested. Review any separate return before confirming a refund."
+            : $"Observed status {wire.Status}. Verify settlement and posting separately.";
+        return $"Draft {response} for {WireCasePolicy.RequestMessageType(type, wire.Rail)} on {wire.CorrelationId}. {outcome}";
+    }
+
     public static bool Eligible(LabProfile p, WireTransfer wire, bool enrolled) =>
         wire.BankId == p.BankId && wire.SenderBankId == p.BankId && wire.Direction == WireDirection.Outgoing
-        && (wire.Rail == PaymentRail.Fedwire || wire.Rail == PaymentRail.FedNow && wire.CreatedBy == Maker)
+        && (wire.Rail == PaymentRail.Fedwire || (wire.Rail == PaymentRail.FedNow || wire.Rail == PaymentRail.SwiftCbprPlus && p.Rail == "SwiftCbprPlus") && wire.CreatedBy == Maker)
         && wire.TransferType == WireTransferType.CustomerCreditTransfer
         && !string.IsNullOrWhiteSpace(wire.CreatedBy)
         && !string.Equals(wire.CreatedBy, Approver, StringComparison.OrdinalIgnoreCase)
@@ -99,6 +119,7 @@ public static class LabPolicy
 
     public static bool CanSend(Bank bank, decimal amount, PaymentRail rail) => rail switch
     {
+        PaymentRail.SwiftCbprPlus => bank.SwiftEnabled,
         PaymentRail.Fedwire => PaymentRiskPolicy.WithinFedwireLiquidity(bank, amount),
         PaymentRail.FedNow => bank.FedNowEnabled && bank.FedNowSendEnabled && bank.MasterAccountBalance >= amount
             && amount <= FedNowProfile.CustomerCreditTransferLimit,
@@ -106,6 +127,7 @@ public static class LabPolicy
     };
 
     public static bool CanReceive(Bank bank, PaymentRail rail) => rail == PaymentRail.Fedwire
+        || rail == PaymentRail.SwiftCbprPlus && bank.SwiftEnabled
         || rail == PaymentRail.FedNow && bank.FedNowEnabled && bank.FedNowReceiveEnabled && bank.FedNowOnline;
 
     public static bool Fits(LabProfile p, int count, decimal used, decimal amount) =>

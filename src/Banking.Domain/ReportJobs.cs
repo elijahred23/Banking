@@ -7,7 +7,7 @@ public enum BankReportKind
     PaymentActivity, Reconciliation, Liquidity, Exceptions,
     AchBatchPreparation, AchCutoffProcessing, ReturnNocReview, StuckPayments,
     SettlementReconciliation, HoldReconciliation, LiquidityForecast, DuplicateScreening,
-    DeliveryRecovery, ApprovalReminders, CaseEscalation, EndOfDayClose
+    DeliveryRecovery, ApprovalReminders, CaseEscalation, EndOfDayClose, TreasuryReview
 }
 public enum ReportFrequency { Every15Minutes, Hourly, Daily }
 public enum ReportRunStatus { Queued, Running, Succeeded, Failed }
@@ -85,6 +85,7 @@ public static class ReportSchedulePolicy
         BankReportKind.DeliveryRecovery => "Delivery recovery",
         BankReportKind.ApprovalReminders => "Approval reminders",
         BankReportKind.CaseEscalation => "Operations case escalation",
+        BankReportKind.TreasuryReview => "Treasury and statements",
         BankReportKind.EndOfDayClose => "End-of-day close review",
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
@@ -106,6 +107,7 @@ public static class ReportSchedulePolicy
         BankReportKind.DeliveryRecovery => "Make eligible failed original outbox messages due for retry. Preserve payload, queue, attempts, and stable delivery ID. Dead letters require review.",
         BankReportKind.ApprovalReminders => "Create in-app Approver reminders for instructions awaiting independent approval for at least 15 minutes.",
         BankReportKind.CaseEscalation => "Raise overdue unresolved cases to High severity and flag unassigned cases without changing ownership, notes, or resolution.",
+        BankReportKind.TreasuryReview => "Compare prior forecasts with observed cash, review funding and maturity exceptions, match correspondent positions and prepare draft statements. Opens review cases without borrowing or sending statements.",
         BankReportKind.EndOfDayClose => "Save a closing review of unsettled work, controls, returns, funding, and cases. A person must assess and close the review.",
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
@@ -128,7 +130,11 @@ public static class ReportSchedulePolicy
 public sealed record BankReportDocument(int Version, Guid BankId, string BankName, BankReportKind Kind,
     DateTimeOffset PeriodFrom, DateTimeOffset PeriodTo, DateTimeOffset CapturedAt,
     DateTimeOffset LabTime, string Scope, IReadOnlyList<BankReportMetric> Metrics,
-    IReadOnlyList<BankReportSection> Sections);
+    IReadOnlyList<BankReportSection> Sections)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TreasuryPackage? Treasury { get; init; }
+}
 public sealed record BankReportMetric(string Label, string Value, string Hint);
 public sealed record BankReportSection(string Title, string Description, IReadOnlyList<BankReportRow> Rows);
 public sealed record BankReportRow(string Reference, string Status, string Detail, decimal? Amount = null,

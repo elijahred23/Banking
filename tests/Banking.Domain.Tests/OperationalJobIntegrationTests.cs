@@ -56,7 +56,7 @@ public sealed class OperationalJobIntegrationTests
             }
             var jobs = services.GetRequiredService<BankReportJobService>();
             var installations = await Task.WhenAll(jobs.InstallOperationalTasksAsync(own.Id, "Operations", default), jobs.InstallOperationalTasksAsync(own.Id, "Operations", default));
-            Assert.Equal(12, installations.Sum());
+            Assert.Equal(13, installations.Sum());
             Assert.Equal(0, await jobs.InstallOperationalTasksAsync(own.Id, "Operations", default));
             List<BankReportTask> tasks;
             await using (var db = await factory.CreateDbContextAsync())

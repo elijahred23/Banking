@@ -7,21 +7,27 @@ using Microsoft.EntityFrameworkCore;
 namespace Banking.Web.Controllers;
 
 public sealed record LabItem(string Status, DateTimeOffset Since, PaymentAttention Attention);
+public sealed record DaySnapshot(Guid Id, string Name, ReportRunStatus Status);
+public sealed record DayPanel(BankDayProgress Progress, List<DaySnapshot> Snapshots, LabDecision? Controls,
+    List<DateOnly> Pending, List<DateOnly> Returns, int Delays, int Escalated);
 public sealed record AutomationPage(LabProfile Profile, List<LabDecision> History, Dictionary<Guid, LabItem> States,
     DateTimeOffset Clock, int Participants, int Banks, int ClockGrants, List<FedFundsTrade> Loans,
-    Dictionary<Guid, ReportRunStatus> Reports, int OpenReviews, int Delivered, int Accepted, int Settled, int Posted);
+    Dictionary<Guid, ReportRunStatus> Reports, int OpenReviews, int Delivered, int Accepted, int Settled, int Posted, DayPanel? Panel = null)
+{
+    public Dictionary<Guid, string> Requests { get; init; } = [];
+}
 
 [Authorize, AutoValidateAntiforgeryToken]
 public sealed class AutomationController(IDbContextFactory<BankingDbContext> factory) : Controller
 {
     [HttpGet]
-    public async Task<IActionResult> Index(CancellationToken token)
+    public async Task<IActionResult> Index(CancellationToken token, DateOnly? day = null)
     {
         await using var db = await factory.CreateDbContextAsync(token);
         var bank = await ActiveBank.ResolveAsync(HttpContext, db, token);
         var p = await db.Set<LabProfile>().AsNoTracking().SingleOrDefaultAsync(x => x.BankId == bank, token)
             ?? new LabProfile { BankId = bank };
-        var history = await db.Set<LabDecision>().Where(x => x.BankId == bank)
+        var history = await db.Set<LabDecision>().Where(x => x.BankId == bank && x.Step != "Watch")
             .OrderByDescending(x => x.At).ThenBy(x => x.Id).Take(100).ToListAsync(token);
         var ids = history.Select(x => x.ItemId).ToArray();
         var wires = await db.WireTransfers.AsNoTracking().Where(x => x.BankId == bank && ids.Contains(x.Id))
@@ -35,16 +41,42 @@ public sealed class AutomationController(IDbContextFactory<BankingDbContext> fac
             x.Wire.CreatedDate, PaymentAttentionPolicy.For(x.Wire)));
         foreach (var a in await db.AchEntries.Where(x => x.OriginatingBankId == bank && ids.Contains(x.Id))
             .AsNoTracking().ToListAsync(token)) states[a.Id] = new(a.Status.ToString(), a.CreatedDate, PaymentAttentionPolicy.For(a, p.Day));
+        var requests = await db.MessageExchanges.AsNoTracking().Where(x => (x.BankId == bank || x.CounterpartyBankId == bank)
+            && ids.Contains(x.Id) && x.Type == MessageExchangeType.RequestForPayment)
+            .ToDictionaryAsync(x => x.Id, x => x.Status.ToString(), token);
         var correlations = wires.Select(x => x.Wire.CorrelationId).ToArray();
         var settled = await db.FedSettlements.CountAsync(x => correlations.Contains(x.CorrelationId) && x.StatusCode == "ACSC", token);
+        settled += wires.Count(x => x.Wire.Rail == PaymentRail.SwiftCbprPlus && x.Wire.Status == WireStatus.Settled);
         var clock = await db.SimulationStates.Where(x => x.Name == "default").Select(x => x.CurrentUtc).SingleAsync(token);
         var profiles = await db.Set<LabProfile>().AsNoTracking().ToListAsync(token);
         var loans = await db.FedFundsTrades.AsNoTracking().Where(x => (x.LenderBankId == bank || x.BorrowerBankId == bank)
             && x.CreatedBy == LabPolicy.Maker).OrderByDescending(x => x.ValueDate).ThenBy(x => x.Id).Take(8).ToListAsync(token);
         var reports = new Dictionary<Guid, ReportRunStatus>();
+        DayPanel? panel = null;
         var reviews = 0;
         if (User.IsInRole(BankSecurity.Operations))
         {
+            var today = DateOnly.FromDateTime(clock.UtcDateTime);
+            var selected = day ?? today;
+            var decisions = db.Set<LabDecision>().AsNoTracking().Where(x => x.BankId == bank);
+            var progress = await BankDayReader.ReadAsync(db, bank, selected, today, token);
+            var snapshots = await (from d in decisions
+                join r in db.BankReportRuns on d.ItemId equals r.Id
+                where d.Day == selected && (d.Step == "Report" || d.Step == "Follow-up")
+                    && r.BankId == bank && r.Kind == BankReportKind.EndOfDayClose
+                orderby d.At select new DaySnapshot(r.Id, r.TaskName, r.Status)).ToListAsync(token);
+            var controls = await decisions.Where(x => x.Step == "Reconcile").OrderByDescending(x => x.At).FirstOrDefaultAsync(token);
+            var pending = await decisions.Where(d => (d.Step == "Close due" || d.Step == "Report" && d.Key.EndsWith(":EndOfDayClose"))
+                    && !decisions.Any(f => f.Day == d.Day && f.Step == "Follow-up"))
+                .Select(d => d.Day).Distinct().OrderBy(d => d).ToListAsync(token);
+            var returns = await decisions.Where(d => d.Step == "Generate" &&
+                (db.AchEntries.Any(a => a.OriginatingBankId == bank && a.Id == d.ItemId && a.Status == AchEntryStatus.Returned)
+                || db.WireTransfers.Any(w => w.BankId == bank && w.Id == d.ItemId && w.Status == WireStatus.Returned)))
+                .Select(d => d.Day).Distinct().OrderByDescending(d => d).Take(10).ToListAsync(token);
+            var delays = db.OperationsCases.Where(c => c.BankId == bank && c.CaseType == "AutomationDelay"
+                && c.Status != OperationsCaseStatus.Resolved);
+            panel = new(progress, snapshots, controls, pending, returns, await delays.CountAsync(token),
+                await delays.CountAsync(c => c.Severity >= OperationsCaseSeverity.High, token));
             reports = await db.BankReportRuns.Where(x => x.BankId == bank && x.RequestedBy == LabPolicy.Operations
                 && ids.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Status, token);
             reviews = await db.OperationsCases.CountAsync(x => x.BankId == bank && x.CaseType == "BankDayReview"
@@ -53,7 +85,7 @@ public sealed class AutomationController(IDbContextFactory<BankingDbContext> fac
         return View(new AutomationPage(p, history, states, clock, profiles.Count(LabPolicy.BankDayEnabled),
             await db.Banks.CountAsync(token), profiles.Count(x => x.ClockUntil > clock && x.State == "Running"
                 && x.Continuous && x.Operations == LabPolicy.Automatic), loans, reports, reviews, wires.Count(x => x.Delivered), wires.Count(x => x.Accepted), settled,
-            wires.Count(x => x.Wire.Status == WireStatus.Completed)));
+            wires.Count(x => x.Wire.Status == WireStatus.Completed), panel) { Requests = requests });
     }
 
     [HttpPost, Authorize(Roles = BankSecurity.Operations)]
@@ -142,7 +174,8 @@ public sealed class AutomationController(IDbContextFactory<BankingDbContext> fac
                     if (!ModelState.IsValid || seconds is < 2 or > 3600 || count is < 1 or > 500 ||
                         retries is < 0 or > 8 || value is < 1 or > 1000000 || pending is < 1 or > 5 ||
                         !(rail is "Fedwire" or "FedNow" && scenario is "Normal" or "Cycle" or "FalsePositive" or "Confirmed" or "Duplicate" or "OutOfOrder" or "Delay" or "Reject"
-                        || rail == "ACH" && scenario is "Normal" or "Return" or "Correction" or "FileReject"))
+                        || rail == "ACH" && scenario is "Normal" or "Return" or "Correction" or "FileReject"
+                        || LabPolicy.Exercise(rail, scenario)))
                         return false;
                     p.RetryLimit = retries;
                     p.Failures = 0;
@@ -151,8 +184,8 @@ public sealed class AutomationController(IDbContextFactory<BankingDbContext> fac
                     p.DailyCount = count;
                     p.DailyValue = value;
                     p.Pending = pending;
-                    p.Rail = rail;
-                    p.Scenario = scenario;
+                    p.Rail = rail!;
+                    p.Scenario = scenario!;
                     p.Started = now;
                     p.Day = null;
                     p.HumanSince = humans && rail == "Fedwire" ? now : null;
@@ -182,15 +215,18 @@ public sealed class AutomationController(IDbContextFactory<BankingDbContext> fac
     {
         await using var db = await factory.CreateDbContextAsync(token);
         var bank = await ActiveBank.ResolveAsync(HttpContext, db, token);
-        var wire = await db.WireTransfers.AnyAsync(x => x.BankId == bank && x.Id == id, token);
-        if (!wire && !await db.AchEntries.AnyAsync(x => x.OriginatingBankId == bank && x.Id == id, token))
+        var wire = await db.WireTransfers.Where(x => x.BankId == bank && x.Id == id)
+            .Select(x => (PaymentRail?)x.Rail).SingleOrDefaultAsync(token);
+        var request = await db.MessageExchanges.AnyAsync(x => x.CounterpartyBankId == bank && x.Id == id
+            && x.Type == MessageExchangeType.RequestForPayment && x.Status == MessageExchangeStatus.Submitted, token);
+        if (wire == null && !request && !await db.AchEntries.AnyAsync(x => x.OriginatingBankId == bank && x.Id == id, token))
             return NotFound();
         var key = $"take:{id}";
         if (!await db.Set<LabDecision>().AnyAsync(x => x.BankId == bank && x.Key == key, token))
         {
             var now = DateTimeOffset.UtcNow;
             db.Add(new LabDecision { BankId = bank, ItemId = id, Key = key, Step = "Takeover", At = now,
-                Day = DateOnly.FromDateTime(now.UtcDateTime), Rail = wire ? "Fedwire" : "ACH",
+                Day = DateOnly.FromDateTime(now.UtcDateTime), Rail = request ? "Request" : wire?.ToString() ?? "ACH",
                 Actor = User.Identity!.Name!, Reason = "Reserved for manual processing" });
             await db.SaveChangesAsync(token);
         }

@@ -14,9 +14,33 @@ The preset grants seven simulated days of clock consent. Automatic time requires
 
 ### Automated reporting and exception review
 
-On US banking dates, Bank day queues a liquidity forecast at opening and settlement reconciliation and end-of-day close reports when the generation budget is exhausted. These are snapshots and can include pending work. The report worker uses its normal 24-hour lookback by default. Bank day creates dedicated tasks with wall-clock scheduling disabled. Each date has its own request key. If a previous run is busy, the coordinator checks again on subsequent ticks that day. Operations can open report results from the live feed or the report library.
+On US banking dates, Bank day queues a liquidity forecast at opening and settlement reconciliation and end-of-day close reports when the generation budget is exhausted. These are snapshots and can include pending work. The report worker uses its normal 24-hour lookback by default. Bank day creates dedicated tasks with wall-clock scheduling disabled. Each date has its own request key. If the close task is busy, the coordinator retains the original budget date and retries across restarts and date changes. Operations can open report results from the live feed or the report library.
 
 Select **Practice a return or correction** before starting to simulate an account closure or a notice of change on the second eligible payroll slot, based on the calendar date. The first remains normal. The existing ACH worker handles the outcome. While running or draining with automatic Operations, the coordinator opens one case per enrolled ACH return, rejection or correction, excluding items taken over manually. For lab loans, the lender reviews funding exceptions and the borrower reviews overdue repayment. Cases are due in one real hour. Review the original evidence before any correction or retry. Resolving a case has no payment effect.
+
+### Following a bank day through posting
+
+As Operations, open **Simulation > Automation > Live bank activity** and select a simulation date. The panel follows generated customer payments for that bank and date even after the latest 100 decisions roll off. The expected principal hold excludes fees. The latest bank reconciliation compares actual account holds with all expected reservations. An unconfirmed milestone means no matching evidence was observed. For ACH the first column after holds shows distribution to the receiving bank, which can occur after acceptance.
+
+While Bank day is running or draining with automatic Operations, a successful budget snapshot becomes eligible for one follow-up. The coordinator waits for terminal outcomes, beneficiary posting on successful payments, resolution of open Operations cases referenced by payment ID, and a fresh clear bank reconciliation. Checks normally run about once per minute. A busy task defers the request. A failed report remains visible for human review. When the profile is paused, stopped or quarantined, new requests wait.
+
+Open either report from the selected day. The payment rows follow that original date, while the bank-wide controls reflect conditions at capture. A return can arrive after either observation. The panel links the ten most recent affected generation dates and shows the latest bank controls. Review mismatches in Operations. Follow-up reporting never moves money, resolves cases, certifies close or advances the clock.
+
+### Automated delay review
+
+While a profile is running or draining, Operations can monitor generated Fedwire, FedNow and ACH payments. **Manual** suspends monitoring. **Suggest** records a proposed case in live activity. **Automatic** opens one AutomationDelay case per stalled stage. Use **Operations > Investigation work queue > Show open delays** to inspect the original payment, work notes and due time. The live bank panel also links to this filter.
+
+The web host reads the following `LabTriage` settings on startup. Override them in local configuration. Each value is in real minutes and is bounded between 1 and 10,080.
+
+| Setting | Default | Starts when |
+| --- | ---: | --- |
+| ProcessingMinutes | 15 | The coordinator first observes an eligible processing or posting stage |
+| ResponseMinutes | 10 | A wire awaits a network outcome or an ACH entry awaits operator acknowledgement |
+| ReviewMinutes | 60 | An automatic case opens |
+
+Waiting for independent approval, compliance review or a future ACH processing window does not start a delay timer. Scheduled ACH distribution, settlement and return eligibility use the shared simulation clock. Observations survive restarts, so elapsed wall time can include downtime. A manual takeover excludes the item from further automatic triage. Existing cases remain available for review.
+
+To practice, pause the wire service after a generated instruction is released, wait through the processing threshold and inspect the delay case. Restart the worker and check the timeline for a Recovery event and the case for new evidence. Recovery records a change of stage. Verify the final outcome separately. Unresolved cases escalate to High at their due time, even after processing resumes. Human resolution is required. Resolving a case suppresses repeat alerts for that same occurrence. A later stalled stage can open a new case. Triage never resubmits a payment or changes the existing dead-letter replay rules.
 
 ## First run
 
@@ -55,13 +79,28 @@ Only the initial wire and ACH entry queues support automatic dead-letter replay.
 | Operations clock | Every affected bank | Shared consent, elapsed cutoff wait, earliest eligible event within horizon | Serialized clock row and unique milestone |
 | Operations replay | Owning bank operations | Unreplayed timeout, original state and item, new outbox linked to dead letter | Per-item budget and takeover check |
 
-## Remaining manual workflows
+## Two-bank exercises
+
+Open **Simulation > Automation > Permissions and custom schedules** at each participating bank. Select the same exercise on both sides and choose the scenarios below. Start with automatic Network and Operations at both banks. Enable automatic Maker and Approver for unattended creation and release. A bank can participate as a receiver with its Maker set to Manual. For requests, enable the debtor Maker to prepare accepted payments. Use the published fictional accounts at Bankers Bank and First Oklahoma Bank for domestic exercises.
+
+Choose one item, a $10 daily ceiling and a short tick interval for a first run. Each item uses up to $10 of the remaining generation budget. Existing daily usage carries over when switching schedules. Use a fresh simulation day when the budget is exhausted. Use the shared clock controls to change dates. All exercise timers below use wall time.
+
+| Exercise | Scenarios | What to inspect |
+| --- | --- | --- |
+| Request | Normal at the creditor. Accept, Decline or Expire at the debtor. | Open Message workflows for the Fedwire pain.013, receipt and pain.014. Expire waits five minutes and records a rejection with an expiry reason. The debtor creates a pending wire only on acceptance. A later independent approval queues it. Follow the wire separately to settlement. |
+| Check | Normal, Duplicate or Return | The maker prepares the terms. The approver verifies them on a later tick. Open check details for the MICR, both TIFF images, provisional credit, image cash letter and final collection or release. Duplicate and Return use the exchange simulator's existing fixtures. |
+| SWIFT CBPR+ | Normal or Reject | Choose banks in different countries with a configured active USD route. Enroll each intermediary in this exercise too. Confirm the route at approval, then inspect the worker-selected route, CBPR+ responses and correspondent journals. Reject exercises network rejection. |
+| Cases | Investigate or Cancel | A generated Fedwire produces an Operations draft once eligible. Cancel waits for settlement. The correlated draft is due for review in one hour and escalates with 15 minutes left. This is a lab review timer. No message, reversal or case closure follows from a draft. |
+
+Use the Automation timeline to inspect waits and proposals. Only lab-generated requests addressed to the participating debtor qualify for automatic response. Manual takeover excludes the request or wire from later automatic decisions. A paused bank can leave a request pending past its deadline. An expired request cannot be approved. Resume the eligible debtor or decline it manually. Committed worker and outbox work continues independently.
+
+## Workflows requiring human review
 
 | Workflow | Actor and eligibility | Evidence and exception to check |
 | --- | --- | --- |
-| SWIFT | Maker and independent approver with an authorized correspondent route | CBPR+ status, timeout or rejection, settlement and account journals |
-| Checks | Depository and paying bank operators before presentment and return cutoffs | Image cash letter, duplicate detection, provisional credit and return journal |
-| Requests for payment | Requesting maker and responding bank approver before expiry | Request response, decline or expired request, separate payment outcome |
+| SWIFT outside enrolled exercises | Maker and independent approver with an authorized correspondent route | CBPR+ status, timeout or rejection, settlement and account journals |
+| Checks outside enrolled exercises | Depository and paying bank operators before presentment and return cutoffs | Image cash letter, duplicate detection, provisional credit and return journal |
+| Human requests for payment | Requesting maker and responding bank approver before expiry | Request response, decline or expired request, separate payment outcome |
 | Cancellation and investigation | Case-owning operations before the applicable rail deadline | Correlated response and any separate reversal, no automatic undo |
 | Correspondent and manual Fed Funds | Authorized counterparties under agreement and maturity terms | Matched positions, limit exceptions and due-date settlement entries |
 | Statements and other reports | Bank operations at scheduled reporting close | Delivery history, trial balance and reconciliation findings |
