@@ -41,7 +41,7 @@ public sealed class AuthController(IConfiguration configuration,
 
     [Authorize, HttpPost, ValidateAntiForgeryToken]
     public async Task<IActionResult> Switch(Guid bankId, string? role, string? returnUrl = null,
-        CancellationToken token = default)
+        CancellationToken token = default, Guid? sourceBankId = null, string? section = null)
     {
         var roleKey = role?.Trim().ToLowerInvariant() ?? "";
         var roles = BankSecurity.ResolveRoles(roleKey);
@@ -56,8 +56,29 @@ public sealed class AuthController(IConfiguration configuration,
         var principal = CreatePrincipal(roleKey, roles, bank.Id, bank.Name, bank.RoutingNumber);
         await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal);
         TempData["Notice"] = $"Switched to {RoleLabel(roleKey)} at {bank.Name}.";
+        return SwitchDestination(User.BankId(), sourceBankId, bank.Id, section, roleKey, returnUrl);
+    }
+
+    internal IActionResult SwitchDestination(Guid currentBankId, Guid? sourceBankId, Guid targetBankId,
+        string? section, string roleKey, string? returnUrl)
+    {
+        // The cookie may have changed in another tab since the form was rendered.
+        if (targetBankId != currentBankId || sourceBankId != targetBankId)
+            return RedirectToAction("Index", BankSwitchSection(section, roleKey));
+
         return LocalRedirect(Url.IsLocalUrl(returnUrl) ? returnUrl! : "/");
     }
+
+    private static string BankSwitchSection(string? section, string roleKey) => section switch
+    {
+        "Wires" or "Ach" or "Check" or "Statements" or "Correspondent" or "FedFunds"
+            or "Learning" or "StudioCampaigns" => section,
+        "AchDesk" when roleKey != "network" => section,
+        "Network" when roleKey is "network" or "all" => section,
+        "Reports" or "Operations" or "PaymentDesk" or "Reserve" or "Simulator" or "AchSimulator"
+            when roleKey is "operations" or "all" => section,
+        _ => roleKey == "network" ? "Network" : "Home"
+    };
 
     [Authorize, HttpPost, ValidateAntiForgeryToken]
     public async Task<IActionResult> Logout()

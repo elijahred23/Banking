@@ -88,6 +88,42 @@ public sealed class CheckController(IDbContextFactory<BankingDbContext> dbFactor
         return View(await PopulateAsync(new CreateCheckDepositViewModel(), bankId, db, token));
     }
 
+    [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> RandomFill(CancellationToken token)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(token);
+        var bankId = await ActiveBank.ResolveAsync(HttpContext, db, token);
+        var accounts = await db.Accounts
+            .Where(x => x.Customer.BankId == bankId && x.Status == AccountStatus.Open)
+            .Select(x => new { x.Id, x.Customer.Name }).ToListAsync(token);
+        if (accounts.Count == 0) return BadRequest("This bank needs an open depositing account.");
+
+        var country = await db.Banks.Where(x => x.Id == bankId).Select(x => x.CountryCode).SingleAsync(token);
+        var routes = await db.Banks.Where(x => x.Id != bankId && x.CountryCode == country)
+            .Select(x => x.RoutingNumber).ToListAsync(token);
+        var payers = routes.Where(AbaRoutingValidator.IsValid)
+            .SelectMany(route => LabBeneficiary.Published(route).Select(x => new { Route = route, x.Account }))
+            .ToList();
+        if (payers.Count == 0) return BadRequest("No published lab checks are available for this bank.");
+
+        var depositor = accounts[Random.Shared.Next(accounts.Count)];
+        var payer = payers[Random.Shared.Next(payers.Count)];
+        var number = Random.Shared.Next(100000, 1000000).ToString();
+        var amount = Random.Shared.Next(1, 1001) / 100m;
+        byte[] ImageFor(CheckImageSide side) =>
+            CheckTiffGenerator.Generate(side, payer.Route, payer.Account, number, amount);
+        return Json(new
+        {
+            depositingAccountId = depositor.Id,
+            depositorName = depositor.Name,
+            amount,
+            number,
+            rawMicrLine = $"t{payer.Route}t {payer.Account}o {number}",
+            front = ImageFor(CheckImageSide.Front),
+            back = ImageFor(CheckImageSide.Back)
+        });
+    }
+
     [HttpPost, ValidateAntiForgeryToken, RequestSizeLimit(5_000_000)]
     public async Task<IActionResult> Create(CreateCheckDepositViewModel model,
         CancellationToken token)

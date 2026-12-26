@@ -11,6 +11,7 @@ public static class BankingWorkerHost
         where TWorker : class, IHostedService
     {
         var builder = Host.CreateApplicationBuilder(args);
+        builder.Configuration.AddLocalSettings();
         builder.Services.AddBankingInfrastructure(builder.Configuration);
         configureServices?.Invoke(builder.Services);
         builder.Services.AddHostedService<TWorker>();

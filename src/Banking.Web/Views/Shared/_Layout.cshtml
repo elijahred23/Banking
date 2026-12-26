@@ -91,9 +91,11 @@
                     <div class="dropdown-menu dropdown-menu-end context-switcher-menu">
                         <form asp-controller="Auth" asp-action="Switch" method="post">
                             <input type="hidden" name="returnUrl" value="@returnUrl" />
+                            <input type="hidden" name="sourceBankId" value="@activeBankId" />
+                            <input type="hidden" name="section" value="@(ViewContext.RouteData.Values["controller"])" />
                             <fieldset>
                                 <legend class="h6 mb-1">Switch bank or user</legend>
-                                <p class="text-secondary small mb-3">Change your simulated lab context without leaving this page.</p>
+                                <p class="text-secondary small mb-3">Switching banks opens the section overview or your dashboard.</p>
                                 <div class="mb-3">
                                     <label class="form-label" for="context-bank">Bank</label>
                                     <select class="form-select form-select-sm" id="context-bank" name="bankId">

@@ -8,6 +8,26 @@ namespace Banking.Infrastructure;
 
 public static class ServiceRegistration
 {
+    public static void AddLocalSettings(this ConfigurationManager configuration)
+    {
+        // Share one optional override across all hosts running from the checkout.
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            if (!File.Exists(Path.Combine(dir.FullName, "Banking.slnx"))) continue;
+
+            var path = Path.Combine(dir.FullName, "appsettings.local.json");
+            if (File.Exists(path))
+            {
+                // Keep environment variables and command-line arguments higher priority.
+                var sources = configuration.Sources;
+                var lastJson = sources.Last(s => s is Microsoft.Extensions.Configuration.Json.JsonConfigurationSource);
+                var local = new ConfigurationBuilder().AddJsonFile(path).Sources.Single();
+                sources.Insert(sources.IndexOf(lastJson) + 1, local);
+            }
+            return;
+        }
+    }
+
     public static IServiceCollection AddBankingInfrastructure(this IServiceCollection services,
         IConfiguration configuration)
     {

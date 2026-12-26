@@ -4,6 +4,7 @@ using Banking.Web.Realtime;
 using Microsoft.AspNetCore.Authentication.Cookies;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddLocalSettings();
 
 builder.Services.AddControllersWithViews();
 builder.Services.AddSignalR();
