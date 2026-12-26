@@ -31,6 +31,11 @@ internal static class LabClock
                  x.Status == AchEntryStatus.Batched && x.EffectiveEntryDate <= date ||
                  x.Status == AchEntryStatus.SentToOperator), token)) return;
 
+        // Keep the value date open while a lab desk or funding wire is in flight.
+        if (await db.FedFundsTrades.AnyAsync(t => t.CreatedBy == LabPolicy.Maker && t.ValueDate <= date
+            && (t.Status == FedFundsTradeStatus.PendingApprovals || t.Status == FedFundsTradeStatus.FundingPending), token))
+            return;
+
         var next = LabClockPolicy.Next(clock.CurrentUtc, []);
         foreach (var p in profiles)
         {

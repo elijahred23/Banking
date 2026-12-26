@@ -2,6 +2,22 @@
 
 This is a learning simulator. It uses fictional accounts and local queue workers. No rail certification or external payment connectivity is implied.
 
+## Run a bank day
+
+Start the hosts with `python run_all.py`. Under **Simulation > Automation**, use **All permissions** and **Run bank day at this bank** separately at Central Oklahoma Bank, Bankers Bank and First Oklahoma Bank. Central Oklahoma supplies a simulated lending desk. The other two have seeded payroll accounts. Watch the live panel for the active bank and open a trade or payment to follow its history. The page refreshes activity every six seconds.
+
+The preset replaces the local schedule, enables automatic grants for all five roles and excludes new human submissions. It runs continuously with six customer items and a $6,000 daily ceiling, shared with earlier generation that day. Every six seconds the maker attempts the next slot. Fedwire and FedNow alternate with ACH payroll. Missing payroll pairs use Fedwire with a recorded reason. Normal and false positive wire scenarios exercise independent release and screening. Limits, holds, worker delays and unavailable routes can cause waits.
+
+Separately, the lowest routing number among enabled participating US desks opens a persistent $10,000 credit line to each other participating US bank if absent. Existing lines, including suspensions, are preserved. Each borrower attempts one $10,000 overnight trade per banking date at the quoted rate. Approval, desk review, credit reservation, funding, accrual and repayment use the Treasury workflow. Failed obligations require review. Stopping the preset leaves credit lines, role grants and committed work intact.
+
+The preset grants seven simulated days of clock consent. Automatic time requires every bank, including non-US observers, to opt in. Otherwise advance the date manually from Operations once funding settles. The clock waits for lab trades under review or awaiting funding. Renew clock consent separately under **Permissions and custom schedules**. The horizon limits clock movement only. Pause or stop to halt generation.
+
+### Automated reporting and exception review
+
+On US banking dates, Bank day queues a liquidity forecast at opening and settlement reconciliation and end-of-day close reports when the generation budget is exhausted. These are snapshots and can include pending work. The report worker uses its normal 24-hour lookback by default. Bank day creates dedicated tasks with wall-clock scheduling disabled. Each date has its own request key. If a previous run is busy, the coordinator checks again on subsequent ticks that day. Operations can open report results from the live feed or the report library.
+
+Select **Practice a return or correction** before starting to simulate an account closure or a notice of change on the second eligible payroll slot, based on the calendar date. The first remains normal. The existing ACH worker handles the outcome. While running or draining with automatic Operations, the coordinator opens one case per enrolled ACH return, rejection or correction, excluding items taken over manually. For lab loans, the lender reviews funding exceptions and the borrower reviews overdue repayment. Cases are due in one real hour. Review the original evidence before any correction or retry. Resolving a case has no payment effect.
+
 ## First run
 
 1. Start SQL Server, RabbitMQ and the lab with `python run_all.py`. Check the worker logs. The web host runs the coordinator. The two independent traffic studios can remain paused.
@@ -47,7 +63,7 @@ Only the initial wire and ACH entry queues support automatic dead-letter replay.
 | Checks | Depository and paying bank operators before presentment and return cutoffs | Image cash letter, duplicate detection, provisional credit and return journal |
 | Requests for payment | Requesting maker and responding bank approver before expiry | Request response, decline or expired request, separate payment outcome |
 | Cancellation and investigation | Case-owning operations before the applicable rail deadline | Correlated response and any separate reversal, no automatic undo |
-| Correspondent and Fed Funds | Authorized counterparties under agreement and maturity terms | Matched positions, limit exceptions and due-date settlement entries |
-| Statements and reports | Bank operations at scheduled reporting close | Delivery history, trial balance and reconciliation findings |
+| Correspondent and manual Fed Funds | Authorized counterparties under agreement and maturity terms | Matched positions, limit exceptions and due-date settlement entries |
+| Statements and other reports | Bank operations at scheduled reporting close | Delivery history, trial balance and reconciliation findings |
 
 The independent studios retain their own schedules. The coordinator uses the studio phase titles and incident rules but does not drive a studio campaign. There is no automatic outage injection, shared-file replay or blanket case closure. Service readiness and recovery across process restarts still require a live SQL Server and RabbitMQ integration exercise.

@@ -642,4 +642,6 @@ creates one overdue recurring draft per active plan and never auto-approves it.
 
 ### Hands-free lab
 
+Use **Simulation > Automation > Run bank day at this bank** with All permissions at Central Oklahoma Bank, Bankers Bank and First Oklahoma Bank for mixed payments, overnight loans and a live activity feed. See the [bank day guide](docs/automation.md#run-a-bank-day) for credit and shared clock settings.
+
 Open **Simulation > Automation** to configure bank-specific role grants and run a fictional Fedwire or FedNow cycle, or ACH payroll. Automation starts disabled. Read the [operator guide and workflow coverage](docs/automation.md) before enabling shared time or human submissions.

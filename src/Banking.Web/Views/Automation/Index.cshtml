@@ -12,6 +12,29 @@
 <h1>Run automatically</h1>
 <p>Learning simulation &middot; <strong>@p.State</strong> &middot; @p.Rail &middot; @(p.Continuous ? "Continuous" : "Run one day") &middot; Lab date @p.Day</p>
 <p>Enable each role at this bank. Start at least two US banks with automatic network participation and operations. Running and draining profiles resume on startup. Pause and emergency stop leave committed messages and settlement workers running. Emergency stop requires a new start.</p>
+<section class="card card-body mb-3">
+    <h2>Bank day</h2>
+    <p>Use All permissions at each participating US bank. This replaces this bank's schedule and enables all five roles for simulated activity. Human submissions stay manual.</p>
+    <p>Every six seconds, rotate Fedwire, FedNow and ACH payroll up to six payments and $6,000 per banking day.
+        If payroll accounts are missing, Fedwire fills that slot. Separately, the enabled desk with the lowest routing number opens a permanent $10,000 credit line for each participating peer missing one.
+        Each peer attempts one $10,000 overnight loan per day. Existing limits and suspensions stay in force.</p>
+    <p>Start Central Oklahoma Bank for lending, plus Bankers Bank and First Oklahoma Bank for payroll.
+        Non-US banks participate as clock observers only.</p>
+    <p>Operations requests a liquidity forecast at opening and settlement and close reports when generation ends.
+        Reports may include unfinished payments. Failed loans and ACH exceptions open cases for review.</p>
+    <p>Starting grants seven simulated days of shared clock consent. Time advances only when every bank agrees.
+        Generation continues until stopped. Stopping leaves credit lines and committed work in place.</p>
+    @if (User.HasAllPermissions())
+    {
+        <form asp-action="BankDay" method="post">
+            <label class="d-block mb-2"><input type="checkbox" name="exceptions" value="true" checked="@(p.Scenario == "Exceptions")" />
+                Practice a return or correction on the second ACH payroll of each day</label>
+            <button class="btn btn-primary">Run bank day at this bank</button>
+        </form>
+    }
+    <a href="#automation-history" class="mt-2">Watch live activity</a>
+</section>
+<details class="mb-3"><summary>Permissions and custom schedules</summary>
 <h2>Full lab permissions</h2>
 <p>Each persona can change its own grant. Manual reserves decisions for people. Suggest records proposals only. Automatic network participation checks the fictional seed roster and provisions missing seed banks. Conflicts are excluded.</p>
 @foreach (var grant in grants)
@@ -61,6 +84,10 @@
         <button>Authorize time advance (0 revokes)</button>
         <p>Granted until @(p.ClockUntil?.ToString("u") ?? "disabled"). All banks must authorize and run automatic operations. This changes time for every bank.</p>
     </form>
+}
+</details>
+@if (ops)
+{
     <form method="post" asp-action="Control" class="d-flex gap-2 mb-4">
         @if (p.State is "Running" or "Draining") { <button name="command" value="Pause">Pause</button> }
         @if (p.State is "Paused" or "PausedDrain") { <button name="command" value="Resume">Resume</button> }
@@ -69,7 +96,35 @@
     </form>
 }
 <section id="automation-history" aria-live="polite">
-    <h2>Recent decisions</h2>
+    <h2>Live bank activity</h2>
+    <p><strong>@p.State &middot; @p.Rail</strong> &middot; Lab time @Model.Clock.ToString("u") &middot; Refreshes every six seconds</p>
+    <p>Bank day participants @Model.Participants &middot; Shared clock ready @Model.ClockGrants of @Model.Banks</p>
+    @if (p.Rail == "Mixed" && Model.Participants < 2)
+    {
+        <p class="alert alert-info">Start Bank day at two US banks. Check that all five grants are automatic at both.</p>
+    }
+    @if (ops && (p.Rail == "Mixed" || Model.OpenReviews > 0))
+    {
+        <p><a asp-controller="Operations" asp-action="Index">@Model.OpenReviews open Bank day reviews</a>
+            &middot; <a asp-controller="Reports" asp-action="Index">Report library</a>
+            @if (p.Rail == "Mixed" && p.Scenario == "Exceptions") { <span>&middot; ACH exception practice enabled</span> }
+        </p>
+    }
+    @if (Model.Loans.Count > 0)
+    {
+        <h3>Overnight loans</h3>
+        <div class="table-responsive"><table class="table">
+        <thead><tr><th>Side</th><th>Principal</th><th>Rate</th><th>Maturity</th><th>Trade history</th></tr></thead>
+        <tbody>
+        @foreach (var loan in Model.Loans)
+        {
+            <tr><td>@(loan.LenderBankId == p.BankId ? "Lending" : "Borrowing")</td>
+                <td>@loan.Principal.ToString("C")</td><td>@loan.AnnualRate.ToString("0.####")%</td><td>@loan.MaturityDate</td>
+                <td><a asp-controller="FedFunds" asp-action="Details" asp-route-id="@loan.Id">@loan.Status</a></td></tr>
+        }
+        </tbody></table></div>
+    }
+    <h3>Recent decisions</h3>
     <p>Wire items in the last 100 decisions &middot; Delivered @Model.Delivered &middot; Accepted @Model.Accepted &middot; Settled @Model.Settled &middot; Beneficiaries posted @Model.Posted</p>
     <div class="table-responsive"><table class="table">
         <thead><tr><th>UTC</th><th>Actor</th><th>Action</th><th>Evidence</th><th>Current state</th></tr></thead>
@@ -77,8 +132,16 @@
         @foreach (var row in Model.History)
         {
             <tr><td>@row.At.UtcDateTime.ToString("u")</td><td>@row.Actor</td><td>@row.Step @row.Before &rarr; @row.After</td>
-                <td>@row.Reason</td><td>
-                @if (row.ItemId is Guid id && Model.States.TryGetValue(id, out var status))
+                <td><strong>@row.Rail @(row.Amount > 0 ? row.Amount.ToString("C") : "")</strong> @row.Reason</td><td>
+                @if (row.ItemId is Guid report && Model.Reports.TryGetValue(report, out var result))
+                {
+                    <a asp-controller="Reports" asp-action="Details" asp-route-id="@report">Report &middot; @result</a>
+                }
+                else if (row.Rail == "FedFunds" && row.ItemId is Guid trade)
+                {
+                    <a asp-controller="FedFunds" asp-action="Details" asp-route-id="@trade">Trade history</a>
+                }
+                else if (row.ItemId is Guid id && Model.States.TryGetValue(id, out var status))
                 {
                     <a asp-controller="@(row.Rail == "ACH" ? "Ach" : "Wires")" asp-action="Details" asp-route-id="@id">@row.Rail &middot; @status.Status</a>
                     <div>@status.Attention.Title &middot; @status.Attention.Owner</div>

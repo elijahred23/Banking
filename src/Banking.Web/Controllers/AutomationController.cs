@@ -8,7 +8,8 @@ namespace Banking.Web.Controllers;
 
 public sealed record LabItem(string Status, DateTimeOffset Since, PaymentAttention Attention);
 public sealed record AutomationPage(LabProfile Profile, List<LabDecision> History, Dictionary<Guid, LabItem> States,
-    int Delivered, int Accepted, int Settled, int Posted);
+    DateTimeOffset Clock, int Participants, int Banks, int ClockGrants, List<FedFundsTrade> Loans,
+    Dictionary<Guid, ReportRunStatus> Reports, int OpenReviews, int Delivered, int Accepted, int Settled, int Posted);
 
 [Authorize, AutoValidateAntiforgeryToken]
 public sealed class AutomationController(IDbContextFactory<BankingDbContext> factory) : Controller
@@ -36,8 +37,51 @@ public sealed class AutomationController(IDbContextFactory<BankingDbContext> fac
             .AsNoTracking().ToListAsync(token)) states[a.Id] = new(a.Status.ToString(), a.CreatedDate, PaymentAttentionPolicy.For(a, p.Day));
         var correlations = wires.Select(x => x.Wire.CorrelationId).ToArray();
         var settled = await db.FedSettlements.CountAsync(x => correlations.Contains(x.CorrelationId) && x.StatusCode == "ACSC", token);
-        return View(new AutomationPage(p, history, states, wires.Count(x => x.Delivered), wires.Count(x => x.Accepted), settled,
+        var clock = await db.SimulationStates.Where(x => x.Name == "default").Select(x => x.CurrentUtc).SingleAsync(token);
+        var profiles = await db.Set<LabProfile>().AsNoTracking().ToListAsync(token);
+        var loans = await db.FedFundsTrades.AsNoTracking().Where(x => (x.LenderBankId == bank || x.BorrowerBankId == bank)
+            && x.CreatedBy == LabPolicy.Maker).OrderByDescending(x => x.ValueDate).ThenBy(x => x.Id).Take(8).ToListAsync(token);
+        var reports = new Dictionary<Guid, ReportRunStatus>();
+        var reviews = 0;
+        if (User.IsInRole(BankSecurity.Operations))
+        {
+            reports = await db.BankReportRuns.Where(x => x.BankId == bank && x.RequestedBy == LabPolicy.Operations
+                && ids.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Status, token);
+            reviews = await db.OperationsCases.CountAsync(x => x.BankId == bank && x.CaseType == "BankDayReview"
+                && x.Status != OperationsCaseStatus.Resolved, token);
+        }
+        return View(new AutomationPage(p, history, states, clock, profiles.Count(LabPolicy.BankDayEnabled),
+            await db.Banks.CountAsync(token), profiles.Count(x => x.ClockUntil > clock && x.State == "Running"
+                && x.Continuous && x.Operations == LabPolicy.Automatic), loans, reports, reviews, wires.Count(x => x.Delivered), wires.Count(x => x.Accepted), settled,
             wires.Count(x => x.Wire.Status == WireStatus.Completed)));
+    }
+
+    [HttpPost, Authorize(Roles = BankSecurity.Operations)]
+    public async Task<IActionResult> BankDay(CancellationToken token, bool exceptions = false)
+    {
+        if (!User.HasAllPermissions()) return Forbid();
+        await using var db = await factory.CreateDbContextAsync(token);
+        var clock = await db.SimulationStates.Where(x => x.Name == "default").Select(x => x.CurrentUtc).SingleAsync(token);
+        return await Change((p, now) =>
+        {
+            if (p.State == "Quarantined") return false;
+            p.Maker = p.Approver = p.Compliance = p.Network = p.Operations = LabPolicy.Automatic;
+            p.Rail = "Mixed";
+            p.Scenario = exceptions ? "Exceptions" : "Cycle";
+            p.DailyCount = 6;
+            p.DailyValue = 6000;
+            p.Seconds = 6;
+            p.Pending = 5;
+            p.RetryLimit = 3;
+            p.Failures = 0;
+            p.HumanSince = null;
+            p.Started = now;
+            p.Day = null;
+            p.ClockUntil = clock.AddDays(7);
+            p.Continuous = true;
+            p.State = "Running";
+            return true;
+        }, $"Bank day - all grants automatic, seven lab days of clock consent, $10,000 overnight lines. ACH exercises enabled = {exceptions}", token);
     }
 
     [HttpPost]

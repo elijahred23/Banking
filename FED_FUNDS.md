@@ -12,7 +12,7 @@ Open **Treasury → Fed funds & liquidity → Trade desk & quotes**. Choose your
 
 The five seeded routing numbers participate by default. Set the shared `FedFunds:AutomatedRoutingNumbers` configuration array to restrict the participants, or use an empty array to disable the automated market. Keep Web and the Treasury worker configured alike. Manual quotes and ordinary bilateral proposals remain human-managed.
 
-Automated quotes are calculated on demand from synthetic spreads, reserve buffers and pending loan commitments. Prices change with liquidity. Sizes are rounded down to public bands. The board checks every 15 seconds and listens for manual quote publications over SignalR. The simulation clock controls expiry. Stale terms require a refresh. The simulated reviewer retains an accepted price while rechecking size and credit. No credit limits are created automatically.
+Automated quotes are calculated on demand from synthetic spreads, reserve buffers and pending loan commitments. Prices change with liquidity. Sizes are rounded down to public bands. The board checks every 15 seconds and listens for manual quote publications over SignalR. The simulation clock controls expiry. Stale terms require a refresh. The simulated reviewer retains an accepted price while rechecking size and credit. The trade desk requires existing credit. The optional [Bank day preset](docs/automation.md#run-a-bank-day) explicitly authorizes missing $10,000 simulation lines between participating banks.
 
 ## Run the complete workflow
 

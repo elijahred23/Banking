@@ -58,6 +58,22 @@ public static class LabPolicy
         Compliance = "lab:v1:compliance", Operations = "lab:v1:operations";
     public const int Manual = 0, Suggest = 1, Automatic = 2;
 
+    public static bool BankDayEnabled(LabProfile p) =>
+        p.State == "Running" && p.Rail == "Mixed" && p.Maker == Automatic && p.Approver == Automatic
+        && p.Network == Automatic && p.Operations == Automatic && p.Compliance == Automatic;
+
+    public static string BankDayRail(int slot) => (slot % 3) switch
+    {
+        0 => "Fedwire", 1 => "FedNow", _ => "ACH"
+    };
+
+    public static string BankDayFixture(string rail, int slot, DateOnly date, bool exceptions)
+    {
+        if (rail != "ACH") return Fixture("Cycle", slot / 3);
+        if (!exceptions || slot < 3) return "Normal";
+        return date.DayNumber % 2 == 0 ? "Return" : "Correction";
+    }
+
     public static string Fixture(string scenario, int slot) => scenario == "Cycle"
         ? new[] { "Normal", "FalsePositive", "Confirmed" }[slot % 3] : scenario;
 

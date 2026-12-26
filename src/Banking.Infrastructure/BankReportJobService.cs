@@ -144,6 +144,27 @@ public sealed class BankReportJobService(IDbContextFactory<BankingDbContext> fac
         catch (DbUpdateConcurrencyException) { return false; } // A recovered worker owns completion now.
     }
 
+    // Called inside the coordinator transaction. These tasks have no wall-clock
+    // schedule. A previous run still holding the task lease must finish first.
+    public static async Task<BankReportRun?> QueueBankDayAsync(BankingDbContext db, Guid bank,
+        BankReportKind kind, DateTimeOffset now, CancellationToken token)
+    {
+        var task = await db.BankReportTasks.FirstOrDefaultAsync(x => x.BankId == bank
+            && x.CreatedBy == LabPolicy.Operations && x.Kind == kind && !x.Enabled, token);
+        if (task == null)
+        {
+            task = new BankReportTask { BankId = bank, Kind = kind, CreatedBy = LabPolicy.Operations,
+                Name = $"Bank day - {ReportSchedulePolicy.Title(kind)}", NextRunAt = now.AddDays(1) };
+            db.BankReportTasks.Add(task);
+        }
+        else if (await db.BankReportRuns.AnyAsync(x => x.BankId == bank && x.TaskId == task.Id
+            && x.CompletedAt == null, token)) return null;
+
+        var run = NewRun(task, LabPolicy.Operations, now, null);
+        db.BankReportRuns.Add(run);
+        return run;
+    }
+
     private static BankReportRun NewRun(BankReportTask task, string actor, DateTimeOffset now, DateTimeOffset? scheduledFor) => new()
     {
         BankId = task.BankId, TaskId = task.Id, TaskName = task.Name, Kind = task.Kind,

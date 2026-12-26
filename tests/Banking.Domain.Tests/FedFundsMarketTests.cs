@@ -27,6 +27,52 @@ public sealed class FedFundsMarketTests
     };
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BankDayRespectsSuspensionAndCreatesAtMostOneTrade(bool suspended)
+    {
+        var factory = new Factory();
+        var service = new FedFundsTradeService(factory, Options.Create(new FedFundsOptions()));
+        var now = new DateTimeOffset(2026, 6, 9, 12, 15, 0, TimeSpan.Zero);
+        var lender = Bank("990000001");
+        var borrower = Bank("990000002");
+        LabProfile Profile(Bank b) => new() { BankId = b.Id, Rail = "Mixed", State = "Running",
+            Maker = 2, Approver = 2, Operations = 2, Network = 2, Compliance = 2 };
+        await using var db = factory.CreateDbContext();
+        db.AddRange(lender, borrower, Profile(lender), Profile(borrower),
+            new SimulationState { Name = "default", CurrentUtc = now });
+        await db.SaveChangesAsync();
+        if (suspended) await service.SetCreditLineAsync(new(lender.Id, "credit"), borrower.Id, 5000, false, default);
+        async Task Tick(Bank bank)
+        {
+            var profile = await db.Set<LabProfile>().SingleAsync(x => x.BankId == bank.Id);
+            await new Banking.Web.LabTick(db, profile, now, new DateOnly(2026, 6, 9), default, service).TreasuryDay([]);
+            await db.SaveChangesAsync();
+        }
+        await Tick(lender);
+        await Tick(lender);
+        await Tick(borrower);
+        await Tick(borrower);
+        var line = Assert.Single(db.FedFundsCreditLines);
+        if (suspended)
+        {
+            Assert.False(line.IsActive);
+            Assert.Equal(5000, line.ApprovedLimit);
+            Assert.Empty(db.FedFundsTrades);
+            return;
+        }
+        var trade = Assert.Single(db.FedFundsTrades);
+        Assert.Equal(LabPolicy.Maker, trade.CreatedBy);
+        Assert.Equal(LabPolicy.Approver, Assert.Single(trade.Approvals).OperatorId);
+        Assert.Equal(0, line.ReservedAmount);
+        Assert.Empty(db.LedgerEntries);
+        await service.ProcessAsync(default);
+        db.ChangeTracker.Clear();
+        Assert.Equal(FedFundsTradeStatus.FundingPending, (await db.FedFundsTrades.SingleAsync()).Status);
+        Assert.Equal(10000, (await db.FedFundsCreditLines.SingleAsync()).ReservedAmount);
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
